@@ -1,4 +1,7 @@
 const exactAuditActionLabels: Record<string, string> = {
+  "identity.staff.create": "Akun staf dibuat",
+  "identity.role.grant": "Akses staf diberikan",
+  "identity.role.revoke": "Akses staf dicabut",
   "commercial.rate_plan.publish": "Tarif kamar diterbitkan",
   "commercial.rate_plan.version.create": "Tarif kamar diperbarui",
   "commercial.document_profile.publish":
@@ -23,6 +26,7 @@ const exactAuditActionLabels: Record<string, string> = {
   LOST_FOUND_RECORDED: "Barang tertinggal dicatat",
   LOST_FOUND_CLAIM_RECORDED: "Pengambilan barang tertinggal dicatat",
   PAPER_ORDER_ENTERED: "Pesanan F&B dicatat",
+  POS_ORDER_ENTERED: "Pesanan F&B dibuat melalui kasir",
   STATUS_CHANGED: "Status diperbarui",
   CANCELLED: "Dibatalkan",
   PAYMENT_ALLOCATED: "Pembayaran dialokasikan",

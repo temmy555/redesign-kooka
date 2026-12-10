@@ -36,6 +36,8 @@ export default defineConfig({
         "app/booking/BookingResults.tsx",
         "app/booking/lookup/BookingLookup.tsx",
         "app/staff/_components/AdminWorkspace.tsx",
+        "app/staff/_components/ContentAdmin.tsx",
+        "app/staff/_components/TeamAdmin.tsx",
         "app/staff/_components/FrontOfficeDesk.tsx",
         "app/staff/_components/FnbActions.tsx",
         "app/staff/_components/HousekeepingActions.tsx",

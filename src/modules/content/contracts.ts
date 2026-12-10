@@ -1,3 +1,5 @@
+import type { FnbStock } from "../commerce/fnb-stock";
+
 export type PublicLocale = "id" | "en";
 export type PublicDisplayCurrency = "IDR" | "USD" | "AUD";
 
@@ -62,6 +64,7 @@ export interface PublicMenuItem {
   estimatedTotalIdr: number;
   taxIncluded: boolean;
   serviceChargeIncluded: boolean;
+  stock?: FnbStock;
 }
 
 export interface PublicMenuCategory {

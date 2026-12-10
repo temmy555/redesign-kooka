@@ -1,7 +1,6 @@
 "use client";
 
 import Image from "next/image";
-import kookaFoodImage from "../public/images/agoda-kooka/dining-food-beverages.jpg";
 import {
   useEffect,
   useMemo,
@@ -18,6 +17,16 @@ import type {
   PublicLocale,
   PublicMenuData,
 } from "../src/modules/content/contracts";
+import {
+  getLandingHeroImage,
+  LANDING_HERO_IMAGE,
+} from "../src/modules/content/landing-hero";
+import {
+  LANDING_DINING_IMAGE,
+  LANDING_EXPERIENCE_IMAGES,
+  LANDING_GALLERY_IMAGES,
+  landingPhoto,
+} from "../src/modules/content/landing-photos";
 import {
   nextPublicDate,
   publicDateFromToday,
@@ -389,7 +398,7 @@ export function RoomDetailModal({
               fill
               priority
               sizes="(max-width: 820px) 100vw, 58vw"
-              src={currentImage.url}
+              {...landingPhoto(authenticImage(currentImage.url))}
             />
             {images.length > 1 ? (
               <span className="room-gallery-count">
@@ -415,7 +424,12 @@ export function RoomDetailModal({
                   onClick={() => setActiveImage(index)}
                   type="button"
                 >
-                  <Image alt="" fill sizes="92px" src={image.url} />
+                  <Image
+                    alt=""
+                    fill
+                    sizes="92px"
+                    {...landingPhoto(authenticImage(image.url))}
+                  />
                 </button>
               ))}
             </div>
@@ -552,19 +566,12 @@ export default function LandingPage({
     () => data.menu?.categories ?? [],
     [data.menu?.categories],
   );
-  const heroImage = authenticImage(
-    hero?.media?.[0]?.url ||
-      landingValue(hero, "imageUrl", "/images/kooka-assets/ark-05080.jpg"),
-  );
+  const heroPhoto = getLandingHeroImage(hero, locale);
+  const heroImage = landingPhoto(authenticImage(heroPhoto.src));
   const heroVideo = data.heroVideo?.url ?? "";
   const heroVideoMimeType = data.heroVideo?.mimeType ?? "video/mp4";
-  const heroAlt =
-    hero?.media?.[0]?.alt ||
-    landingValue(hero, "imageAlt", "KOOKA Residence Surabaya");
-  const experienceImages = landingStrings(experience, "images").map(
-    authenticImage,
-  );
-  const galleryImages = landingStrings(gallery, "images").map(authenticImage);
+  const experienceImages = landingStrings(experience, "images");
+  const galleryImages = landingStrings(gallery, "images");
   const locationAddress = publicAddress(
     landingValue(
       location,
@@ -619,7 +626,7 @@ export default function LandingPage({
   }
 
   return (
-    <main id="top">
+    <main className="landing-page" id="top">
       <header className="site-header">
         <a className="brand" href="#top" aria-label="KOOKA Residence home">
           <KookaLogo
@@ -717,7 +724,7 @@ export default function LandingPage({
               muted
               loop
               playsInline
-              poster={heroImage}
+              poster={heroImage.src}
               onPause={() => setHeroVideoPlaying(false)}
               onPlay={() => setHeroVideoPlaying(true)}
               onVolumeChange={(event) =>
@@ -728,8 +735,13 @@ export default function LandingPage({
             </video>
           ) : (
             <Image
-              src={heroImage}
-              alt={heroAlt}
+              {...heroImage}
+              alt={heroPhoto.alt}
+              className={
+                heroImage.src === LANDING_HERO_IMAGE
+                  ? "landing-hero-courtyard"
+                  : heroImage.className
+              }
               fill
               priority
               sizes="(max-width: 900px) 100vw, 50vw"
@@ -815,7 +827,6 @@ export default function LandingPage({
           ) : null}
         </div>
         <div className="hero-copy">
-          <p className="eyebrow">{landingValue(hero, "eyebrow")}</p>
           <h1>
             <EditorialHeading
               text={landingValue(hero, "title")}
@@ -870,10 +881,14 @@ export default function LandingPage({
                   type="button"
                 >
                   <Image
-                    src={
-                      room.media[0]?.url ??
-                      roomImageFallbacks[index % roomImageFallbacks.length]
-                    }
+                    {...landingPhoto(
+                      authenticImage(
+                        room.media[0]?.url ??
+                          roomImageFallbacks[
+                            index % roomImageFallbacks.length
+                          ]!,
+                      ),
+                    )}
                     alt={
                       room.media[0]?.alt ??
                       `${room.name} · KOOKA Residence Surabaya`
@@ -981,17 +996,19 @@ export default function LandingPage({
           </ul>
         </div>
         <div className="experience-gallery">
-          {[0, 1, 2].map((index) => (
+          {LANDING_EXPERIENCE_IMAGES.map((fallback, index) => (
             <div
               className={index === 0 ? "gallery-main" : "gallery-small"}
               key={experienceImages[index] ?? index}
             >
               <Image
-                src={
-                  experience?.media?.[index]?.url ||
-                  experienceImages[index] ||
-                  "/images/kooka-assets/ark-05070.jpg"
-                }
+                {...landingPhoto(
+                  authenticImage(
+                    experience?.media?.[index]?.url ||
+                      experienceImages[index] ||
+                      fallback,
+                  ),
+                )}
                 alt={
                   experience?.media?.[index]?.alt ||
                   "KOOKA Residence atmosphere"
@@ -1002,8 +1019,8 @@ export default function LandingPage({
               <span className="gallery-label">
                 {experience?.media?.[index]?.caption ||
                   (locale === "id"
-                    ? ["Halaman", "Detail kamar", "Momen KOOKA"][index]
-                    : ["Courtyard", "Room detail", "KOOKA moments"][index])}
+                    ? ["Halaman", "Ruang piano", "Kamar mezzanine"][index]
+                    : ["Courtyard", "Piano lounge", "Mezzanine room"][index])}
               </span>
             </div>
           ))}
@@ -1014,7 +1031,7 @@ export default function LandingPage({
         <section className="menu-section section" id="menu">
           <div className="menu-visual">
             <Image
-              src={kookaFoodImage}
+              src={LANDING_DINING_IMAGE}
               alt={
                 locale === "id"
                   ? "Hidangan dari dapur KOOKA Residence"
@@ -1128,14 +1145,16 @@ export default function LandingPage({
           </div>
         </div>
         <div className="editorial-grid">
-          {[0, 1, 2].map((index) => (
+          {LANDING_GALLERY_IMAGES.map((fallback, index) => (
             <div className={`editorial-photo photo-${index + 1}`} key={index}>
               <Image
-                src={
-                  gallery?.media?.[index]?.url ||
-                  galleryImages[index] ||
-                  "/images/kooka-assets/ark-05080.jpg"
-                }
+                {...landingPhoto(
+                  authenticImage(
+                    gallery?.media?.[index]?.url ||
+                      galleryImages[index] ||
+                      fallback,
+                  ),
+                )}
                 alt={
                   gallery?.media?.[index]?.alt || "A moment at KOOKA Residence"
                 }
@@ -1145,8 +1164,8 @@ export default function LandingPage({
               <span className="editorial-label">
                 {gallery?.media?.[index]?.caption ||
                   (locale === "id"
-                    ? ["Kamar", "Halaman", "Detail"][index]
-                    : ["Room", "Courtyard", "Detail"][index])}
+                    ? ["Kamar", "Kamar loft", "Kamar mandi"][index]
+                    : ["Room", "Loft room", "Bathroom"][index])}
               </span>
             </div>
           ))}

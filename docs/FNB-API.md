@@ -64,7 +64,8 @@ Seluruh action memerlukan staff login dan `Idempotency-Key`:
 - `CANCEL_ORDER`
   - Dapat dilakukan dari status yang belum terminal dan membuat reversal bagi folio debit yang sudah ada.
 - `RECORD_STANDALONE_PAYMENT`
-  - Method: `CASH`, `BANK_TRANSFER`, atau `OTHER`.
+  - Metode pembayaran baru adalah `CASH` (Tunai), `QRIS`, atau `EDC`.
+  - `EDC` mewajibkan `edcBankName` dan `edcCardLast4` (string empat digit terakhir kartu, termasuk nol di awal).
   - Nominal harus sama dengan total order dan menghasilkan payment record serta receipt snapshot.
 
 ## 5. Permission baseline

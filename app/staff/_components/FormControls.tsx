@@ -36,6 +36,7 @@ function groupDigits(value: string) {
 
 export function MoneyInput({
   ariaLabel,
+  className,
   disabled = false,
   onChange,
   placeholder = "0",
@@ -43,6 +44,7 @@ export function MoneyInput({
   value,
 }: {
   ariaLabel: string;
+  className?: string;
   disabled?: boolean;
   onChange: (value: string) => void;
   placeholder?: string;
@@ -50,7 +52,11 @@ export function MoneyInput({
   value: string;
 }) {
   return (
-    <div className={styles.moneyControl}>
+    <div
+      className={
+        className ? `${styles.moneyControl} ${className}` : styles.moneyControl
+      }
+    >
       <span aria-hidden="true">Rp</span>
       <input
         aria-label={ariaLabel}
@@ -69,6 +75,7 @@ export function MoneyInput({
 export function FileField({
   accept,
   capture,
+  className,
   file,
   helper,
   label,
@@ -76,6 +83,7 @@ export function FileField({
 }: {
   accept: string;
   capture?: "environment" | "user";
+  className?: string;
   file: File | null;
   helper?: string;
   label: string;
@@ -84,7 +92,11 @@ export function FileField({
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   return (
-    <div className={styles.fieldGroup}>
+    <div
+      className={
+        className ? `${styles.fieldGroup} ${className}` : styles.fieldGroup
+      }
+    >
       <span>{label}</span>
       <input
         accept={accept}
@@ -139,6 +151,7 @@ export function FileField({
 
 export function MultiFileField({
   accept,
+  className,
   files,
   helper,
   label,
@@ -146,6 +159,7 @@ export function MultiFileField({
   onChange,
 }: {
   accept: string;
+  className?: string;
   files: File[];
   helper?: string;
   label: string;
@@ -156,7 +170,11 @@ export function MultiFileField({
   const inputRef = useRef<HTMLInputElement>(null);
   const totalSize = files.reduce((sum, file) => sum + file.size, 0);
   return (
-    <div className={styles.fieldGroup}>
+    <div
+      className={
+        className ? `${styles.fieldGroup} ${className}` : styles.fieldGroup
+      }
+    >
       <span>{label}</span>
       <input
         accept={accept}

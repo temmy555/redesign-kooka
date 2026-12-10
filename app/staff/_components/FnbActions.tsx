@@ -1,779 +1,1114 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  useTransition,
+  type FormEvent,
+} from "react";
 
 import {
-  foodOrderStatusLabel,
-  nextSimpleFoodOrderAction,
-  nextSimpleFoodOrderStatus,
-} from "../../../src/modules/commerce/fnb-status";
-import { KookaSelect, MoneyInput, ReasonDialog } from "./FormControls";
-import StaffNotice from "./StaffNotice";
-import styles from "../staff.module.css";
+  cardLast4Pattern,
+  edcBankNameMaxLength,
+  fnbPaymentLabel,
+  fnbPaymentMethods,
+  type FnbPaymentMethod,
+} from "../../../src/modules/commerce/fnb-payment";
+import type {
+  FoodOrderListItem,
+  FoodOrderPaymentFilter,
+  getFoodOrderPage,
+} from "../../../src/modules/commerce/fnb-service";
+import type { PublicMenuCategory } from "../../../src/modules/content/contracts";
+import pos from "../fnb-pos.module.css";
+import FnbDialog from "./FnbDialog";
+import FnbOrderList, {
+  canPrintOrder,
+  idr,
+  type PosStatus,
+} from "./FnbOrderList";
+import FnbReceiptPrint from "./FnbReceiptPrint";
+import { KookaSelect, MoneyInput } from "./FormControls";
 
-type MenuItem = {
-  id: string;
-  name: string;
-  priceIdr: number;
-  estimatedTotalIdr?: number;
-  available: boolean;
-};
 type RoomGuest = {
   roomStayId: string;
   roomNumber: string;
   leadGuestName: string;
-  chargePrivilege: string;
 };
-type Order = {
-  id: string;
-  orderCode: string;
-  status: string;
-  settlementRoute: string;
-  customerName: string | null;
-  orderTotalIdr: string;
-  paidAmountIdr: string;
-  receiptId: string | null;
-  receiptCode: string | null;
-  receiptStatus: string | null;
-  items: Array<{
-    id: string;
-    name: string;
-    quantity: string;
-    unitPriceIdr: string;
-    taxAmountIdr: string;
-    serviceChargeAmountIdr: string;
-    discountAmountIdr: string;
-    totalIdr: string;
-    notes: string | null;
-  }>;
-};
-type Notice = { tone: "success" | "error"; message: string } | null;
-type DraftOrderItem = {
-  lineId: string;
+type DraftItem = {
+  lineId: number;
   menuItemId: string;
-  quantity: string;
+  quantity: number;
   notes: string;
 };
-type CreateOrderResult = {
+type CreatedOrder = {
+  orderId: string;
   orderCode: string;
-  paperReference: string;
   orderTotalIdr: number;
 };
-type StandalonePaymentResult = {
-  foodOrderId: string;
-  receiptId: string;
-  receiptCode: string;
-  amountIdr: number;
+type PayableOrder = CreatedOrder & { customerName: string };
+type Dialog =
+  | { kind: "notes" | "printer" | "hold" | "charge" }
+  | { kind: "payment"; order?: PayableOrder }
+  | { kind: "details" | "cancel"; order: FoodOrderListItem }
+  | { kind: "receipt"; orderId: string };
+
+const dialogTitles = {
+  notes: "Catatan pesanan",
+  printer: "Printer thermal",
+  hold: "Simpan belum bayar",
+  charge: "Bebankan ke kamar",
+  payment: "Pembayaran",
+  details: "Rincian pesanan",
+  cancel: "Batalkan pesanan",
 };
 
-export default function FnbActions({ orders }: { orders: Order[] }) {
+function draftQuantity(items: DraftItem[], menuItemId: string) {
+  return items.reduce(
+    (sum, line) => (line.menuItemId === menuItemId ? sum + line.quantity : sum),
+    0,
+  );
+}
+
+export default function FnbActions({
+  categories,
+  canManageCharge,
+  view,
+  history,
+  payment,
+  status,
+  search,
+}: {
+  categories: PublicMenuCategory[];
+  canManageCharge: boolean;
+  view: "register" | "orders";
+  history: Awaited<ReturnType<typeof getFoodOrderPage>> | null;
+  payment: FoodOrderPaymentFilter;
+  status: string;
+  search: string;
+}) {
   const router = useRouter();
-  const [menu, setMenu] = useState<MenuItem[]>([]);
-  const [rooms, setRooms] = useState<RoomGuest[]>([]);
-  const [settlement, setSettlement] = useState("ROOM_CHARGE");
+  const [refreshing, refresh] = useTransition();
+  const [working, setWorking] = useState(false);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [notice, setNotice] = useState<{
+    error?: boolean;
+    message: string;
+  } | null>(null);
+  const operation = useRef(false);
+  const requestKeys = useRef(new Map<string, string>());
+  const nextLine = useRef(0);
+  const [query, setQuery] = useState("");
+  const [categoryId, setCategoryId] = useState("");
+  const [items, setItems] = useState<DraftItem[]>([]);
+  const [settlement, setSettlement] = useState<"STANDALONE" | "ROOM_CHARGE">(
+    "STANDALONE",
+  );
   const [roomStayId, setRoomStayId] = useState("");
-  const [customerName, setCustomerName] = useState("");
-  const [menuItemId, setMenuItemId] = useState("");
-  const [quantity, setQuantity] = useState("1");
-  const [itemNotes, setItemNotes] = useState("");
+  const [rooms, setRooms] = useState<RoomGuest[]>([]);
+  const [roomState, setRoomState] = useState<"idle" | "ready" | "error">(
+    "idle",
+  );
+  const [roomReload, setRoomReload] = useState(0);
   const [orderNotes, setOrderNotes] = useState("");
-  const [items, setItems] = useState<DraftOrderItem[]>([]);
-  const [orderId, setOrderId] = useState("");
-  const [cancelOpen, setCancelOpen] = useState(false);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [customerName, setCustomerName] = useState("");
+  const [method, setMethod] = useState<FnbPaymentMethod>("CASH");
+  const [received, setReceived] = useState("");
+  const [edcBankName, setEdcBankName] = useState("");
+  const [edcCardLast4, setEdcCardLast4] = useState("");
   const [cancelReason, setCancelReason] = useState("");
-  const [paymentOrderId, setPaymentOrderId] = useState("");
-  const [paymentAmount, setPaymentAmount] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState("CASH");
-  const [paymentReference, setPaymentReference] = useState("");
-  const [paymentRecipient, setPaymentRecipient] = useState("");
-  const [lastReceipt, setLastReceipt] =
-    useState<StandalonePaymentResult | null>(null);
-  const [notice, setNotice] = useState<Notice>(null);
+  const busy = working || refreshing;
+
   useEffect(() => {
-    void Promise.all([
-      fetch("/api/content/menu?locale=id").then((response) => response.json()),
-      fetch("/api/staff/fnb/room-guests").then((response) => response.json()),
-    ]).then(([menuData, roomData]) => {
-      const categories = Array.isArray(menuData.categories)
-        ? (menuData.categories as Array<{ items: MenuItem[] }>)
-        : [];
-      setMenu(
-        categories
-          .flatMap((category) => category.items)
-          .filter((item) => item.available),
-      );
-      setRooms(Array.isArray(roomData.rooms) ? roomData.rooms : []);
-    });
-  }, []);
-  async function send<T = Record<string, unknown>>(
-    body: Record<string, unknown>,
-  ): Promise<T> {
+    if (view !== "register" || dialog) return;
+    function refreshMenu() {
+      if (document.visibilityState === "visible" && !operation.current)
+        router.refresh();
+    }
+    window.addEventListener("focus", refreshMenu);
+    const timer = window.setInterval(refreshMenu, 15_000);
+    return () => {
+      window.removeEventListener("focus", refreshMenu);
+      window.clearInterval(timer);
+    };
+  }, [dialog, router, view]);
+
+  useEffect(() => {
+    if (settlement !== "ROOM_CHARGE" || view !== "register") return;
+    const controller = new AbortController();
+    void fetch("/api/staff/fnb/room-guests", {
+      signal: controller.signal,
+      cache: "no-store",
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Data kamar gagal dimuat.");
+        const result = (await response.json()) as { rooms?: RoomGuest[] };
+        setRooms(result.rooms ?? []);
+        setRoomState("ready");
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setRoomState("error");
+      });
+    return () => controller.abort();
+  }, [roomReload, settlement, view]);
+
+  async function send<T>(body: Record<string, unknown>): Promise<T> {
+    const payload = JSON.stringify(body);
+    let key = requestKeys.current.get(payload);
+    if (!key) {
+      // getRandomValues is also available for tablets using development over HTTP.
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      key =
+        "fnb:" +
+        Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
+          "",
+        );
+      requestKeys.current.set(payload, key);
+    }
     const response = await fetch("/api/staff/fnb/orders", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Idempotency-Key": `fnb:${crypto.randomUUID()}`,
-      },
-      body: JSON.stringify(body),
+      headers: { "Content-Type": "application/json", "Idempotency-Key": key },
+      body: payload,
     });
-    const result = (await response.json().catch(() => null)) as {
-      error?: { message?: string } | string;
-    } | null;
-    if (!response.ok)
+    const result = await response.json().catch(() => null);
+    if (!response.ok || !result)
       throw new Error(
         typeof result?.error === "string"
           ? result.error
           : (result?.error?.message ?? "Pesanan gagal diproses."),
       );
+    requestKeys.current.delete(payload);
     return result as T;
   }
-  function addItem() {
-    const selectedMenu = menu.find((item) => item.id === menuItemId);
-    const parsedQuantity = Number(quantity);
-    const existing = items.find(
-      (item) =>
-        item.menuItemId === selectedMenu?.id && item.notes === itemNotes.trim(),
-    );
-    if (
-      !selectedMenu ||
-      !Number.isInteger(parsedQuantity) ||
-      parsedQuantity < 1 ||
-      parsedQuantity > 100 ||
-      Number(existing?.quantity ?? 0) + parsedQuantity > 100
-    ) {
+
+  async function run(work: () => Promise<void>) {
+    if (operation.current) return;
+    operation.current = true;
+    setWorking(true);
+    setNotice(null);
+    try {
+      await work();
+    } catch (error) {
       setNotice({
-        tone: "error",
-        message: "Pilih menu dan masukkan jumlah antara 1–100.",
+        error: true,
+        message:
+          error instanceof Error ? error.message : "Tindakan gagal diproses.",
       });
-      return;
+    } finally {
+      operation.current = false;
+      setWorking(false);
     }
-    const normalizedNotes = itemNotes.trim();
-    setItems((current) => {
-      const existing = current.find(
-        (item) =>
-          item.menuItemId === selectedMenu.id && item.notes === normalizedNotes,
-      );
-      if (!existing) {
-        return [
-          ...current,
-          {
-            lineId: crypto.randomUUID(),
-            menuItemId: selectedMenu.id,
-            quantity: String(parsedQuantity),
-            notes: normalizedNotes,
-          },
-        ];
-      }
-      return current.map((item) =>
-        item.lineId === existing.lineId
-          ? {
-              ...item,
-              quantity: String(Number(item.quantity) + parsedQuantity),
-            }
-          : item,
+  }
+
+  function open(next: Dialog) {
+    setNotice(null);
+    setDialog(next);
+  }
+
+  function close() {
+    setNotice(null);
+    setDialog(null);
+  }
+
+  const categoryOptions = categories.filter((category) =>
+    category.items.some((item) => item.available),
+  );
+  const visibleMenu = categoryOptions
+    .filter((category) => !categoryId || category.id === categoryId)
+    .flatMap((category) =>
+      category.items.map((item) => ({ ...item, category: category.name })),
+    )
+    .filter(
+      (item) =>
+        item.available &&
+        `${item.name} ${item.code}`
+          .toLocaleLowerCase("id-ID")
+          .includes(query.trim().toLocaleLowerCase("id-ID")),
+    );
+  const menuById = new Map(
+    categories.flatMap((category) =>
+      category.items.map((item) => [item.id, item]),
+    ),
+  );
+  const quantities = new Map<string, number>();
+  for (const line of items)
+    quantities.set(
+      line.menuItemId,
+      (quantities.get(line.menuItemId) ?? 0) + line.quantity,
+    );
+  const itemCount = items.reduce((count, line) => count + line.quantity, 0);
+  const estimate = items.reduce(
+    (total, line) =>
+      total +
+      line.quantity * (menuById.get(line.menuItemId)?.estimatedTotalIdr ?? 0),
+    0,
+  );
+  const room = rooms.find((entry) => entry.roomStayId === roomStayId);
+  const canSave =
+    itemCount > 0 &&
+    [...quantities].every(([id, quantity]) => {
+      const item = menuById.get(id);
+      return (
+        item?.available && (!item.stock || quantity <= item.stock.quantity)
       );
     });
-    setMenuItemId("");
-    setQuantity("1");
-    setItemNotes("");
-    setNotice(null);
+  const paymentOrder = dialog?.kind === "payment" ? dialog.order : undefined;
+  const paymentTotal = paymentOrder?.orderTotalIdr ?? estimate;
+  const customer = customerName.trim();
+  const detailTotals =
+    dialog?.kind === "details"
+      ? dialog.order.items.reduce(
+          (total, item) => ({
+            tax: total.tax + Number(item.taxAmountIdr),
+            service: total.service + Number(item.serviceChargeAmountIdr),
+            discount: total.discount + Number(item.discountAmountIdr),
+          }),
+          { tax: 0, service: 0, discount: 0 },
+        )
+      : null;
+  const canConfirmPayment = Boolean(
+    customer &&
+    paymentTotal > 0 &&
+    (method !== "CASH" || Number(received) >= paymentTotal) &&
+    (method !== "EDC" ||
+      (edcBankName.trim() && cardLast4Pattern.test(edcCardLast4))),
+  );
+  const noticeContent = notice ? (
+    <p
+      className={pos.notice}
+      data-error={Boolean(notice.error)}
+      role={notice.error ? "alert" : "status"}
+    >
+      {notice.message}
+    </p>
+  ) : null;
+
+  function addItem(menuItemId: string) {
+    const lineId = nextLine.current++;
+    const item = menuById.get(menuItemId);
+    if (!item?.available) return;
+    setItems((current) => {
+      if (
+        item.stock &&
+        draftQuantity(current, menuItemId) >= item.stock.quantity
+      )
+        return current;
+      const original = current.find(
+        (line) => line.menuItemId === menuItemId && !line.notes.trim(),
+      );
+      if (original)
+        return current.map((line) =>
+          line.lineId === original.lineId
+            ? { ...line, quantity: Math.min(100, line.quantity + 1) }
+            : line,
+        );
+      if (current.length >= 50) return current;
+      return [...current, { lineId, menuItemId, quantity: 1, notes: "" }];
+    });
   }
-  async function create(event: React.FormEvent) {
-    event.preventDefault();
-    const room = rooms.find((item) => item.roomStayId === roomStayId);
-    if (
-      items.length === 0 ||
-      items.some(
-        (item) =>
-          !Number.isInteger(Number(item.quantity)) ||
-          Number(item.quantity) < 1 ||
-          Number(item.quantity) > 100,
-      ) ||
-      (settlement === "ROOM_CHARGE" && !room) ||
-      (settlement === "STANDALONE" && !customerName.trim())
-    ) {
-      setNotice({
-        tone: "error",
-        message: "Lengkapi formulir pesanan sebelum menyimpan.",
-      });
-      return;
-    }
-    try {
-      const result = await send<CreateOrderResult>({
-        action: "CREATE_PAPER_ORDER",
-        settlementRoute: settlement,
-        customerName: settlement === "STANDALONE" ? customerName : undefined,
-        notes: orderNotes.trim() || undefined,
-        roomStayId: settlement === "ROOM_CHARGE" ? roomStayId : undefined,
-        expectedRoomNumber: room?.roomNumber,
-        expectedLeadGuestName: room?.leadGuestName,
-        items: items.map((item) => ({
-          menuItemId: item.menuItemId,
-          quantity: Number(item.quantity),
-          notes: item.notes || undefined,
-        })),
-      });
-      setNotice({
-        tone: "success",
-        message: `Formulir ${result.paperReference} berhasil disimpan dengan ${items.length} jenis menu.`,
-      });
-      setItems([]);
-      setOrderNotes("");
-      router.refresh();
-    } catch (error) {
-      setNotice({
-        tone: "error",
-        message: error instanceof Error ? error.message : "Pesanan gagal.",
-      });
-    }
+
+  function changeQuantity(lineId: number, delta: number) {
+    setItems((current) => {
+      const line = current.find((entry) => entry.lineId === lineId);
+      const item = line && menuById.get(line.menuItemId);
+      if (
+        delta > 0 &&
+        (!item?.available ||
+          (item.stock &&
+            draftQuantity(current, item.id) >= item.stock.quantity))
+      )
+        return current;
+      return current
+        .map((line) =>
+          line.lineId === lineId
+            ? { ...line, quantity: Math.min(100, line.quantity + delta) }
+            : line,
+        )
+        .filter((line) => line.quantity > 0);
+    });
   }
-  async function transition(event: React.FormEvent) {
+
+  async function saveDraft(name?: string) {
+    const chargedRoom = settlement === "ROOM_CHARGE" ? room : undefined;
+    const result = await send<CreatedOrder>({
+      action: "CREATE_POS_ORDER",
+      settlementRoute: settlement,
+      customerName: chargedRoom ? undefined : name,
+      notes: orderNotes.trim() || undefined,
+      roomStayId: chargedRoom?.roomStayId,
+      expectedRoomNumber: chargedRoom?.roomNumber,
+      expectedLeadGuestName: chargedRoom?.leadGuestName,
+      items: items.map((line) => ({
+        menuItemId: line.menuItemId,
+        quantity: line.quantity,
+        notes: line.notes.trim() || undefined,
+      })),
+    }).catch((error: unknown) => {
+      refresh(() => router.refresh());
+      throw error;
+    });
+    setItems([]);
+    setOrderNotes("");
+    setRoomStayId("");
+    return result;
+  }
+
+  function saveWithoutPayment(event: FormEvent) {
     event.preventDefault();
-    if (!orderId) {
-      setNotice({
-        tone: "error",
-        message: "Pilih pesanan yang akan diperbarui.",
-      });
-      return;
-    }
-    try {
+    if (!canSave || (settlement === "ROOM_CHARGE" ? !room : !customer)) return;
+    void run(async () => {
+      const order = await saveDraft(customer);
+      setDialog(null);
+      setNotice({ message: `${order.orderCode} berhasil disimpan.` });
+      if (settlement === "STANDALONE" && order.orderTotalIdr > 0)
+        router.push("/staff/fnb?view=orders&payment=UNPAID");
+      else router.push("/staff/fnb?view=orders");
+      refresh(() => router.refresh());
+    });
+  }
+
+  function beginPayment(order?: FoodOrderListItem) {
+    const existing = order
+      ? {
+          orderId: order.id,
+          orderCode: order.orderCode,
+          orderTotalIdr: Number(order.orderTotalIdr),
+          customerName: order.customerName ?? "",
+        }
+      : undefined;
+    setCustomerName(existing?.customerName ?? "");
+    setMethod("CASH");
+    setEdcBankName("");
+    setEdcCardLast4("");
+    setReceived(String(existing?.orderTotalIdr ?? estimate));
+    open({ kind: "payment", order: existing });
+  }
+
+  function confirmPayment() {
+    if (!canConfirmPayment || (!paymentOrder && !canSave)) return;
+    void run(async () => {
+      let payable = paymentOrder;
+      if (!payable) {
+        const saved = await saveDraft(customer);
+        payable = { ...saved, customerName: customer };
+        setDialog({ kind: "payment", order: payable });
+        if (saved.orderTotalIdr !== paymentTotal) {
+          setReceived(String(saved.orderTotalIdr));
+          refresh(() => router.refresh());
+          setNotice({
+            error: true,
+            message:
+              "Total berubah. Periksa total terbaru sebelum mengonfirmasi.",
+          });
+          return;
+        }
+      }
+      try {
+        await send({
+          action: "RECORD_STANDALONE_PAYMENT",
+          foodOrderId: payable.orderId,
+          method,
+          amountIdr: payable.orderTotalIdr,
+          ...(method === "EDC"
+            ? { edcBankName: edcBankName.trim(), edcCardLast4 }
+            : {}),
+          recipientName: customer,
+        });
+      } catch (error) {
+        refresh(() => router.refresh());
+        throw error;
+      }
+      setEdcBankName("");
+      setEdcCardLast4("");
+      open({ kind: "receipt", orderId: payable.orderId });
+      refresh(() => router.refresh());
+    });
+  }
+
+  function changeStatus(order: FoodOrderListItem, next: PosStatus) {
+    void run(async () => {
       await send({
         action: "TRANSITION_ORDER",
-        foodOrderId: orderId,
-        toStatus: status,
+        foodOrderId: order.id,
+        toStatus: next,
       });
-      setNotice({
-        tone: "success",
-        message: "Status pesanan berhasil diperbarui.",
-      });
-      setOrderId("");
-      router.refresh();
-    } catch (error) {
-      setNotice({
-        tone: "error",
-        message:
-          error instanceof Error ? error.message : "Status gagal diperbarui.",
-      });
-    }
+      setNotice({ message: `Status ${order.orderCode} diperbarui.` });
+      refresh(() => router.refresh());
+    });
   }
-  async function cancel() {
-    if (!orderId || cancelReason.trim().length < 3) return;
-    try {
-      await send({
+
+  function cancelOrder(event: FormEvent) {
+    event.preventDefault();
+    if (dialog?.kind !== "cancel" || cancelReason.trim().length < 3) return;
+    const { order } = dialog;
+    void run(async () => {
+      const result = await send<{
+        paidStandaloneRequiresRefund: boolean;
+        returnedStockUnits?: number;
+      }>({
         action: "CANCEL_ORDER",
-        foodOrderId: orderId,
+        foodOrderId: order.id,
         reason: cancelReason.trim(),
       });
-      setNotice({ tone: "success", message: "Pesanan berhasil dibatalkan." });
-      setCancelOpen(false);
-      setCancelReason("");
-      setOrderId("");
-      router.refresh();
-    } catch (error) {
+      setDialog(null);
       setNotice({
-        tone: "error",
-        message: error instanceof Error ? error.message : "Pembatalan gagal.",
+        message: [
+          `${order.orderCode} dibatalkan.`,
+          result.returnedStockUnits
+            ? `${result.returnedStockUnits} unit dikembalikan ke stok.`
+            : "",
+          result.paidStandaloneRequiresRefund
+            ? "Pembayaran perlu direfund."
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
       });
-    }
+      refresh(() => router.refresh());
+    });
   }
-  async function recordPayment(event: React.FormEvent) {
-    event.preventDefault();
-    const order = orders.find((item) => item.id === paymentOrderId);
-    if (
-      !order ||
-      Number(paymentAmount) !== Number(order.orderTotalIdr) ||
-      !paymentRecipient.trim()
-    ) {
-      setNotice({
-        tone: "error",
-        message: "Nominal pembayaran harus sama dengan total pesanan.",
-      });
-      return;
-    }
-    try {
-      const result = await send<StandalonePaymentResult>({
-        action: "RECORD_STANDALONE_PAYMENT",
-        foodOrderId: paymentOrderId,
-        method: paymentMethod,
-        amountIdr: Number(paymentAmount),
-        reference: paymentReference.trim() || undefined,
-        recipientName: paymentRecipient.trim(),
-      });
-      setNotice({
-        tone: "success",
-        message: "Pembayaran dicatat dan kuitansi standalone diterbitkan.",
-      });
-      setPaymentOrderId("");
-      setPaymentAmount("");
-      setPaymentReference("");
-      setLastReceipt(result);
-      router.refresh();
-    } catch (error) {
-      setNotice({
-        tone: "error",
-        message:
-          error instanceof Error ? error.message : "Pembayaran gagal dicatat.",
-      });
-    }
-  }
-  const estimatedOrderTotal = items.reduce((total, item) => {
-    const selectedMenu = menu.find((entry) => entry.id === item.menuItemId);
-    return (
-      total +
-      Number(item.quantity || 0) *
-        (selectedMenu?.estimatedTotalIdr ?? selectedMenu?.priceIdr ?? 0)
-    );
-  }, 0);
-  const selectedOrder = orders.find((item) => item.id === orderId);
-  const selectedPaymentOrder = orders.find(
-    (item) => item.id === paymentOrderId,
-  );
-  const selectedPaymentOutstanding = selectedPaymentOrder
-    ? Math.max(
-        0,
-        Number(selectedPaymentOrder.orderTotalIdr) -
-          Number(selectedPaymentOrder.paidAmountIdr),
-      )
-    : 0;
-  const status = nextSimpleFoodOrderStatus(selectedOrder?.status ?? "") ?? "";
-  const statusAction = nextSimpleFoodOrderAction(selectedOrder?.status ?? "");
+
   return (
-    <div className={styles.actionGrid}>
-      <StaffNotice notice={notice} onDismiss={() => setNotice(null)} />
-      <section className={`${styles.formCard} ${styles.actionGridWide}`}>
-        <div className={styles.panelHeader}>
-          <h2>Masukkan pesanan kertas</h2>
+    <div className={pos.workspace}>
+      <header className={pos.pageHeader}>
+        <div className={pos.brand}>
+          <strong>KOOKA</strong>
+          <h1>F&amp;B POS</h1>
         </div>
-        <form className={styles.staffForm} onSubmit={create}>
-          <div className={styles.formGrid}>
-            <div className={styles.generatedOrderCode}>
-              <span>Nomor formulir</span>
-              <strong>Dibuat otomatis saat disimpan</strong>
-              <small>
-                Format tanggal Jakarta + urutan harian, contoh 26080301.
-              </small>
-            </div>
-            <label>
-              Tagihan
-              <KookaSelect
-                ariaLabel="Jenis tagihan pesanan"
-                value={settlement}
-                onChange={setSettlement}
-                options={[
-                  {
-                    value: "ROOM_CHARGE",
-                    label: "Bebankan ke kamar",
-                    description: "Masuk ke tagihan tamu yang sedang menginap",
-                  },
-                  {
-                    value: "STANDALONE",
-                    label: "Standalone",
-                    description: "Pembayaran terpisah dari kamar",
-                  },
-                ]}
+        <nav aria-label="Area F&B">
+          <Link
+            href="/staff/fnb"
+            aria-current={view === "register" ? "page" : undefined}
+          >
+            Kasir
+          </Link>
+          <Link
+            href="/staff/fnb?view=orders"
+            aria-current={view === "orders" ? "page" : undefined}
+          >
+            Pesanan
+          </Link>
+        </nav>
+        <button
+          className={pos.printerButton}
+          onClick={() => open({ kind: "printer" })}
+          type="button"
+        >
+          RawBT <small>58 mm</small>
+        </button>
+      </header>
+
+      {!dialog ? noticeContent : null}
+      <div className={pos.register} hidden={view !== "register"}>
+        <section aria-labelledby="pos-menu" className={pos.catalog}>
+          <div className={pos.catalogHeader}>
+            <h2 id="pos-menu">Menu</h2>
+            <label className={pos.search}>
+              <input
+                aria-label="Cari menu"
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Cari menu"
+                type="search"
+                value={query}
               />
             </label>
           </div>
-          {settlement === "ROOM_CHARGE" ? (
-            <label>
-              Kamar / tamu
-              <KookaSelect
-                ariaLabel="Kamar dan tamu"
-                value={roomStayId}
-                onChange={setRoomStayId}
-                options={rooms.map((room) => ({
-                  value: room.roomStayId,
-                  label: `Kamar ${room.roomNumber} — ${room.leadGuestName}`,
-                  description: room.chargePrivilege.replaceAll("_", " "),
-                }))}
-                placeholder="Pilih kamar dan tamu"
-                emptyMessage="Belum ada tamu check-in yang dapat dibebankan ke kamar."
-              />
-            </label>
-          ) : (
-            <label>
-              Nama customer
-              <input
-                required
-                value={customerName}
-                onChange={(event) => setCustomerName(event.target.value)}
-              />
-            </label>
-          )}
-          <div className={styles.orderBuilder}>
-            <div className={styles.orderBuilderHeading}>
-              <div>
-                <span>Isi formulir</span>
-                <strong>Tambahkan semua menu dalam satu pesanan</strong>
-              </div>
-              <b>{items.length} jenis menu</b>
-            </div>
-            <div className={styles.formGrid}>
-              <label>
-                Menu
-                <KookaSelect
-                  ariaLabel="Menu pesanan"
-                  value={menuItemId}
-                  onChange={setMenuItemId}
-                  options={menu.map((item) => ({
-                    value: item.id,
-                    label: item.name,
-                    description: `Rp${item.priceIdr.toLocaleString("id-ID")}`,
-                  }))}
-                  placeholder="Pilih menu"
-                  emptyMessage="Belum ada menu aktif."
-                />
-              </label>
-              <label>
-                Jumlah
-                <input
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  type="text"
-                  value={quantity}
-                  onChange={(event) =>
-                    setQuantity(
-                      event.target.value.replace(/\D/gu, "").slice(0, 3),
-                    )
-                  }
-                />
-              </label>
-            </div>
-            <label>
-              Catatan khusus menu (opsional)
-              <input
-                maxLength={500}
-                placeholder="Contoh: tidak pedas, tanpa es"
-                value={itemNotes}
-                onChange={(event) => setItemNotes(event.target.value)}
-              />
-            </label>
-            <div className={styles.formActions}>
+          {categoryOptions.length ? (
+            <div
+              aria-label="Kategori menu"
+              className={pos.categories}
+              role="group"
+            >
               <button
-                className={styles.secondaryButton}
-                onClick={addItem}
+                aria-pressed={!categoryId}
+                onClick={() => setCategoryId("")}
                 type="button"
               >
-                + Tambahkan menu
+                Semua
               </button>
+              {categoryOptions.map((category) => (
+                <button
+                  aria-pressed={categoryId === category.id}
+                  key={category.id}
+                  onClick={() => setCategoryId(category.id)}
+                  type="button"
+                >
+                  {category.name}
+                </button>
+              ))}
             </div>
-            <div className={styles.orderItemList}>
-              {items.length === 0 ? (
-                <p className={styles.emptyOrderItems}>
-                  Belum ada menu. Pilih menu di atas lalu tambahkan ke formulir.
-                </p>
-              ) : (
-                items.map((item, index) => {
-                  const selectedMenu = menu.find(
-                    (entry) => entry.id === item.menuItemId,
-                  );
-                  const unitPrice =
-                    selectedMenu?.estimatedTotalIdr ??
-                    selectedMenu?.priceIdr ??
-                    0;
-                  return (
-                    <article className={styles.orderItemRow} key={item.lineId}>
-                      <span>{String(index + 1).padStart(2, "0")}</span>
-                      <div>
-                        <strong>
-                          {selectedMenu?.name ?? "Menu tidak tersedia"}
-                        </strong>
-                        <small>
-                          Rp{unitPrice.toLocaleString("id-ID")} / item
-                          {item.notes ? ` · ${item.notes}` : ""}
-                        </small>
-                      </div>
-                      <label>
-                        Jumlah
-                        <input
-                          aria-label={`Jumlah ${selectedMenu?.name ?? "menu"}`}
-                          inputMode="numeric"
-                          pattern="[0-9]*"
-                          type="text"
-                          value={item.quantity}
-                          onChange={(event) => {
-                            const nextQuantity = event.target.value
-                              .replace(/\D/gu, "")
-                              .slice(0, 3);
-                            setItems((current) =>
-                              current.map((entry) =>
-                                entry.lineId === item.lineId
-                                  ? { ...entry, quantity: nextQuantity }
-                                  : entry,
-                              ),
-                            );
-                          }}
-                        />
-                      </label>
-                      <strong>
-                        Rp
-                        {(
-                          unitPrice * Number(item.quantity || 0)
-                        ).toLocaleString("id-ID")}
-                      </strong>
-                      <button
-                        aria-label={`Hapus ${selectedMenu?.name ?? "menu"}`}
-                        className={styles.orderItemRemove}
-                        onClick={() =>
-                          setItems((current) =>
-                            current.filter(
-                              (entry) => entry.lineId !== item.lineId,
-                            ),
-                          )
+          ) : null}
+          {visibleMenu.length ? (
+            <div className={pos.menuGrid}>
+              {visibleMenu.map((item) => {
+                const original = items.find(
+                  (line) => line.menuItemId === item.id && !line.notes.trim(),
+                );
+                const lineAtLimit = original
+                  ? original.quantity >= 100
+                  : items.length >= 50;
+                const soldOut = item.stock?.quantity === 0;
+                const stockAtLimit = Boolean(
+                  item.stock &&
+                  (quantities.get(item.id) ?? 0) >= item.stock.quantity,
+                );
+                return (
+                  <button
+                    aria-label={
+                      soldOut
+                        ? `${item.name}, stok habis`
+                        : stockAtLimit
+                          ? `${item.name}, batas stok tercapai`
+                          : `Tambah ${item.name}`
+                    }
+                    className={pos.menuItem}
+                    data-sold-out={soldOut}
+                    disabled={busy || lineAtLimit || stockAtLimit}
+                    key={item.id}
+                    onClick={() => addItem(item.id)}
+                    type="button"
+                  >
+                    <span className={pos.menuCategory}>{item.category}</span>
+                    <span className={pos.menuItemName}>{item.name}</span>
+                    {item.stock ? (
+                      <span
+                        className={pos.menuStock}
+                        data-stock-state={
+                          soldOut
+                            ? "empty"
+                            : item.stock.quantity <= 2
+                              ? "low"
+                              : "available"
                         }
-                        type="button"
                       >
-                        ×
-                      </button>
-                    </article>
-                  );
-                })
-              )}
+                        {soldOut
+                          ? "Stok habis"
+                          : `Sisa ${item.stock.quantity} ${item.stock.unit}`}
+                      </span>
+                    ) : null}
+                    {item.description ? (
+                      <span className={pos.menuDescription}>
+                        {item.description}
+                      </span>
+                    ) : null}
+                    <span className={pos.menuItemFooter}>
+                      <strong>{idr(item.estimatedTotalIdr)}</strong>
+                      {!stockAtLimit && !lineAtLimit ? (
+                        <span aria-hidden="true">+</span>
+                      ) : null}
+                    </span>
+                    {stockAtLimit && !soldOut ? (
+                      <small className={pos.cartStockWarning}>
+                        Batas stok tercapai
+                      </small>
+                    ) : null}
+                  </button>
+                );
+              })}
             </div>
-            <div className={styles.orderEstimate}>
-              <span>Estimasi berdasarkan harga menu aktif</span>
-              <strong>Rp{estimatedOrderTotal.toLocaleString("id-ID")}</strong>
+          ) : (
+            <p className={pos.empty}>
+              {categoryOptions.length
+                ? "Menu tidak ditemukan."
+                : "Belum ada menu aktif."}
+            </p>
+          )}
+        </section>
+
+        <section aria-labelledby="pos-cart" className={pos.cart}>
+          <div className={pos.cartHeader}>
+            <div>
+              <h2 id="pos-cart">Pesanan baru</h2>
+              <small aria-live="polite">{itemCount} item</small>
             </div>
-          </div>
-          <label>
-            Catatan keseluruhan pesanan
-            <textarea
-              value={orderNotes}
-              onChange={(event) => setOrderNotes(event.target.value)}
-            />
-          </label>
-          <button
-            className={styles.primaryButton}
-            disabled={items.length === 0}
-          >
-            Simpan {items.length} jenis menu
-          </button>
-        </form>
-      </section>
-      <section className={styles.formCard}>
-        <div className={styles.panelHeader}>
-          <h2>Proses pesanan</h2>
-        </div>
-        <form className={styles.staffForm} onSubmit={transition}>
-          <label>
-            Pesanan
-            <KookaSelect
-              ariaLabel="Pesanan yang akan diperbarui"
-              value={orderId}
-              onChange={setOrderId}
-              options={orders
-                .filter(
-                  (order) =>
-                    !["SERVED", "COMPLETED", "CANCELLED"].includes(
-                      order.status,
-                    ),
-                )
-                .map((order) => ({
-                  value: order.id,
-                  label: `${order.orderCode} — ${order.customerName ?? "Customer"}`,
-                  description: `${foodOrderStatusLabel(order.status)} · Rp${Number(order.orderTotalIdr).toLocaleString("id-ID")}`,
-                }))}
-              placeholder="Pilih pesanan"
-              emptyMessage="Tidak ada pesanan aktif."
-            />
-          </label>
-          <div className={styles.generatedOrderCode}>
-            <span>Status saat ini</span>
-            <strong>
-              {selectedOrder
-                ? foodOrderStatusLabel(selectedOrder.status)
-                : "Pilih pesanan terlebih dahulu"}
-            </strong>
-            <small>
-              {statusAction || "Pesanan ini tidak memerlukan proses lanjutan."}
-            </small>
-          </div>
-          <div className={styles.formActions}>
-            <button className={styles.primaryButton} disabled={!status}>
-              {statusAction || "Pilih pesanan"}
-            </button>
             <button
-              className={styles.secondaryButton}
-              disabled={!orderId}
-              onClick={() => setCancelOpen(true)}
+              className={pos.printButton}
+              onClick={() => {
+                setNoteDraft(orderNotes);
+                open({ kind: "notes" });
+              }}
               type="button"
             >
-              Batalkan pesanan
+              Catatan
             </button>
           </div>
-        </form>
-      </section>
-      <section className={styles.formCard}>
-        <div className={styles.panelHeader}>
-          <h2>Pembayaran standalone</h2>
-        </div>
-        <form className={styles.staffForm} onSubmit={recordPayment}>
-          <label>
-            Pesanan
-            <KookaSelect
-              ariaLabel="Pesanan standalone"
-              value={paymentOrderId}
-              onChange={(value) => {
-                const order = orders.find((item) => item.id === value);
-                setPaymentOrderId(value);
-                setPaymentAmount(
-                  order
-                    ? String(
-                        Math.max(
-                          0,
-                          Number(order.orderTotalIdr) -
-                            Number(order.paidAmountIdr),
-                        ),
-                      )
-                    : "",
-                );
-                setPaymentRecipient(order?.customerName ?? "Customer");
-              }}
-              options={orders
-                .filter(
-                  (order) =>
-                    order.settlementRoute === "STANDALONE" &&
-                    order.status !== "CANCELLED" &&
-                    Number(order.paidAmountIdr) === 0,
-                )
-                .map((order) => ({
-                  value: order.id,
-                  label: `${order.orderCode} — ${order.customerName ?? "Customer"}`,
-                  description: `Sisa Rp${Math.max(0, Number(order.orderTotalIdr) - Number(order.paidAmountIdr)).toLocaleString("id-ID")}`,
-                }))}
-              placeholder="Pilih pesanan belum dibayar"
-              emptyMessage="Tidak ada pesanan standalone yang belum dibayar."
-            />
-          </label>
-          {selectedPaymentOrder ? (
-            <div className={styles.paymentOrderSummary}>
-              <div className={styles.paymentOrderHeading}>
-                <div>
-                  <span>Rincian yang akan dibayar</span>
-                  <strong>{selectedPaymentOrder.orderCode}</strong>
-                </div>
-                <strong>
-                  Rp{selectedPaymentOutstanding.toLocaleString("id-ID")}
-                </strong>
-              </div>
-              <div className={styles.paymentOrderItems}>
-                {selectedPaymentOrder.items.map((item) => (
-                  <div key={item.id}>
-                    <span>
-                      {Number(item.quantity)}× {item.name}
-                    </span>
-                    <strong>
-                      Rp{Number(item.totalIdr).toLocaleString("id-ID")}
-                    </strong>
-                  </div>
-                ))}
-              </div>
-              <div className={styles.paymentOrderTotals}>
-                <span>
-                  Total pesanan
-                  <strong>
-                    Rp
-                    {Number(selectedPaymentOrder.orderTotalIdr).toLocaleString(
-                      "id-ID",
-                    )}
-                  </strong>
-                </span>
-                <span>
-                  Sudah dibayar
-                  <strong>
-                    Rp
-                    {Number(selectedPaymentOrder.paidAmountIdr).toLocaleString(
-                      "id-ID",
-                    )}
-                  </strong>
-                </span>
-                <span>
-                  Sisa tagihan
-                  <strong>
-                    Rp{selectedPaymentOutstanding.toLocaleString("id-ID")}
-                  </strong>
-                </span>
-              </div>
-            </div>
-          ) : null}
-          <label>
-            Nominal IDR
-            <MoneyInput
-              ariaLabel="Nominal pembayaran standalone"
-              disabled={!selectedPaymentOrder}
-              onChange={setPaymentAmount}
-              required
-              value={paymentAmount}
-            />
-          </label>
-          <label>
-            Metode
-            <KookaSelect
-              ariaLabel="Metode pembayaran standalone"
-              value={paymentMethod}
-              onChange={setPaymentMethod}
-              options={[
-                { value: "CASH", label: "Cash" },
-                { value: "BANK_TRANSFER", label: "Transfer bank" },
-                { value: "OTHER", label: "Lainnya" },
-              ]}
-            />
-          </label>
-          <label>
-            Referensi (opsional)
-            <input
-              maxLength={160}
-              onChange={(event) => setPaymentReference(event.target.value)}
-              value={paymentReference}
-            />
-          </label>
-          <label>
-            Nama penerima kuitansi
-            <input
-              maxLength={160}
-              onChange={(event) => setPaymentRecipient(event.target.value)}
-              required
-              value={paymentRecipient}
-            />
-          </label>
-          <button className={styles.primaryButton} disabled={!paymentOrderId}>
-            Catat pembayaran &amp; terbitkan kuitansi
-          </button>
-          {lastReceipt ? (
-            <div className={styles.paymentReceiptReady}>
-              <div>
-                <span>Dokumen berhasil diterbitkan</span>
-                <strong>{lastReceipt.receiptCode}</strong>
-                <small>
-                  Total lunas Rp
-                  {lastReceipt.amountIdr.toLocaleString("id-ID")}
-                </small>
-              </div>
-              <a
-                href={`/api/staff/fnb/orders/${lastReceipt.foodOrderId}/invoice`}
-                rel="noreferrer"
-                target="_blank"
+          {canManageCharge ? (
+            <div
+              aria-label="Jenis pembayaran"
+              className={pos.settlement}
+              role="group"
+            >
+              <button
+                aria-pressed={settlement === "STANDALONE"}
+                disabled={busy}
+                onClick={() => setSettlement("STANDALONE")}
+                type="button"
               >
-                Print invoice F&amp;B
-              </a>
+                Bayar di kasir
+              </button>
+              <button
+                aria-pressed={settlement === "ROOM_CHARGE"}
+                disabled={busy}
+                onClick={() => setSettlement("ROOM_CHARGE")}
+                type="button"
+              >
+                Ke kamar
+              </button>
             </div>
           ) : null}
-        </form>
-      </section>
-      <ReasonDialog
-        confirmLabel="Batalkan pesanan"
-        description="Tagihan kamar yang sudah diposting akan dibalik otomatis."
-        onCancel={() => {
-          setCancelOpen(false);
-          setCancelReason("");
-        }}
-        onChange={setCancelReason}
-        onConfirm={() => void cancel()}
-        open={cancelOpen}
-        title="Batalkan pesanan F&B?"
-        value={cancelReason}
-      />
+          {settlement === "ROOM_CHARGE" ? (
+            <div className={pos.checkoutField}>
+              <span>Kamar / tamu</span>
+              <KookaSelect
+                ariaLabel="Kamar dan tamu"
+                disabled={busy || roomState !== "ready"}
+                emptyMessage="Tidak ada tamu dengan izin tagihan kamar."
+                onChange={setRoomStayId}
+                options={rooms.map((entry) => ({
+                  value: entry.roomStayId,
+                  label: `Kamar ${entry.roomNumber} — ${entry.leadGuestName}`,
+                }))}
+                placeholder={
+                  roomState === "idle"
+                    ? "Memuat kamar…"
+                    : "Pilih kamar dan tamu"
+                }
+                value={roomStayId}
+              />
+              {roomState === "error" ? (
+                <button
+                  className={pos.printButton}
+                  onClick={() => setRoomReload((count) => count + 1)}
+                  type="button"
+                >
+                  Muat ulang kamar
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {items.length ? (
+            <ul className={pos.cartList}>
+              {items.map((line) => {
+                const item = menuById.get(line.menuItemId);
+                const name = item?.name ?? "Menu tidak tersedia";
+                const price = item?.estimatedTotalIdr ?? 0;
+                const quantity = quantities.get(line.menuItemId) ?? 0;
+                const stockAtLimit = Boolean(
+                  item?.stock && quantity >= item.stock.quantity,
+                );
+                return (
+                  <li className={pos.cartItem} key={line.lineId}>
+                    <div className={pos.cartItemHeading}>
+                      <strong>{name}</strong>
+                      <small>{idr(price)}</small>
+                    </div>
+                    <div className={pos.cartItemActions}>
+                      <div
+                        aria-label={`Jumlah ${name}`}
+                        className={pos.stepper}
+                        role="group"
+                      >
+                        <button
+                          aria-label={`Kurangi ${name}`}
+                          disabled={busy}
+                          onClick={() => changeQuantity(line.lineId, -1)}
+                          type="button"
+                        >
+                          −
+                        </button>
+                        <output>{line.quantity}</output>
+                        <button
+                          aria-label={`Tambah jumlah ${name}`}
+                          disabled={
+                            busy ||
+                            !item?.available ||
+                            line.quantity >= 100 ||
+                            stockAtLimit
+                          }
+                          onClick={() => changeQuantity(line.lineId, 1)}
+                          type="button"
+                        >
+                          +
+                        </button>
+                      </div>
+                      <strong>{idr(price * line.quantity)}</strong>
+                    </div>
+                    {item?.stock && quantity > item.stock.quantity ? (
+                      <small className={pos.cartStockWarning} role="status">
+                        {item.stock.quantity
+                          ? `Sisa ${item.stock.quantity} ${item.stock.unit}. Kurangi jumlah pesanan.`
+                          : "Stok habis. Hapus item dari pesanan."}
+                      </small>
+                    ) : null}
+                    <details className={pos.notes}>
+                      <summary>{line.notes || "Catatan item"}</summary>
+                      <input
+                        aria-label={`Catatan ${name}`}
+                        disabled={busy}
+                        maxLength={500}
+                        value={line.notes}
+                        onChange={(event) => {
+                          const notes = event.target.value;
+                          setItems((current) =>
+                            current.map((item) =>
+                              item.lineId === line.lineId
+                                ? { ...item, notes }
+                                : item,
+                            ),
+                          );
+                        }}
+                      />
+                    </details>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className={pos.cartEmpty}>Ketuk menu untuk mulai.</p>
+          )}
+          {orderNotes ? <p className={pos.cartNote}>{orderNotes}</p> : null}
+          <div className={pos.checkout}>
+            <div className={pos.cartTotal}>
+              <span>Estimasi total</span>
+              <strong aria-live="polite">{idr(estimate)}</strong>
+            </div>
+            {settlement === "ROOM_CHARGE" ? (
+              <button
+                className={pos.save}
+                disabled={busy || !canSave || !room}
+                onClick={() => open({ kind: "charge" })}
+                type="button"
+              >
+                Simpan ke kamar
+              </button>
+            ) : (
+              <>
+                {canManageCharge ? (
+                  <button
+                    className={pos.save}
+                    disabled={busy || !canSave || estimate <= 0}
+                    onClick={() => beginPayment()}
+                    type="button"
+                  >
+                    Lanjut bayar
+                  </button>
+                ) : null}
+                <button
+                  className={pos.printButton}
+                  disabled={busy || !canSave}
+                  onClick={() => {
+                    setCustomerName("");
+                    open({ kind: "hold" });
+                  }}
+                  type="button"
+                >
+                  {itemCount > 0 && estimate === 0
+                    ? "Simpan pesanan"
+                    : "Simpan belum bayar"}
+                </button>
+              </>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {history && view === "orders" ? (
+        <FnbOrderList
+          busy={busy}
+          canManageCharge={canManageCharge}
+          orders={history.orders}
+          onDetails={(order) => open({ kind: "details", order })}
+          onPay={beginPayment}
+          onPrint={(orderId) => open({ kind: "receipt", orderId })}
+          onStatus={changeStatus}
+          pagination={history.pagination}
+          payment={payment}
+          search={search}
+          status={status}
+          unpaidTotal={history.unpaidTotal}
+        />
+      ) : null}
+
+      {dialog?.kind === "receipt" ? (
+        <FnbReceiptPrint
+          key={dialog.orderId}
+          onClose={close}
+          orderId={dialog.orderId}
+        />
+      ) : null}
+      {dialog && dialog.kind !== "receipt" ? (
+        <FnbDialog
+          busy={working}
+          onClose={close}
+          title={
+            dialog.kind === "payment" && dialog.order
+              ? `Bayar ${dialog.order.orderCode}`
+              : dialogTitles[dialog.kind]
+          }
+        >
+          {noticeContent}
+          {dialog.kind === "notes" ? (
+            <form
+              className={pos.dialogForm}
+              onSubmit={(event) => {
+                event.preventDefault();
+                setOrderNotes(noteDraft.trim());
+                close();
+              }}
+            >
+              <label className={pos.checkoutField}>
+                Catatan
+                <textarea
+                  maxLength={2000}
+                  rows={3}
+                  value={noteDraft}
+                  onChange={(event) => setNoteDraft(event.target.value)}
+                />
+              </label>
+              <button className={pos.save} type="submit">
+                Simpan catatan
+              </button>
+            </form>
+          ) : null}
+          {dialog.kind === "printer" ? (
+            <p>
+              Pasangkan Blueprint BP-ECO58D via Bluetooth dan pilih printernya
+              di RawBT pada tablet Android.
+            </p>
+          ) : null}
+          {dialog.kind === "hold" || dialog.kind === "charge" ? (
+            <form className={pos.dialogForm} onSubmit={saveWithoutPayment}>
+              <div className={pos.cartTotal}>
+                <span>Estimasi total</span>
+                <strong>{idr(estimate)}</strong>
+              </div>
+              {dialog.kind === "charge" && room ? (
+                <p>
+                  Kamar {room.roomNumber} · {room.leadGuestName}
+                </p>
+              ) : (
+                <label className={pos.checkoutField}>
+                  Nama pelanggan
+                  <input
+                    autoComplete="off"
+                    maxLength={160}
+                    onChange={(event) => setCustomerName(event.target.value)}
+                    required
+                    value={customerName}
+                  />
+                </label>
+              )}
+              <button
+                className={pos.save}
+                disabled={
+                  working || (dialog.kind === "charge" ? !room : !customer)
+                }
+                type="submit"
+              >
+                {dialog.kind === "charge"
+                  ? "Konfirmasi tagihan kamar"
+                  : "Simpan pesanan"}
+              </button>
+            </form>
+          ) : null}
+          {dialog.kind === "payment" ? (
+            <form
+              className={pos.dialogForm}
+              onSubmit={(event) => event.preventDefault()}
+            >
+              <div className={pos.cartTotal}>
+                <span>{paymentOrder ? "Total bayar" : "Estimasi total"}</span>
+                <strong>{idr(paymentTotal)}</strong>
+              </div>
+              <label className={pos.checkoutField}>
+                Nama pelanggan
+                <input
+                  autoComplete="off"
+                  disabled={working}
+                  maxLength={160}
+                  onChange={(event) => setCustomerName(event.target.value)}
+                  required
+                  value={customerName}
+                />
+              </label>
+              <label className={pos.checkoutField}>
+                Metode pembayaran
+                <select
+                  disabled={working}
+                  value={method}
+                  onChange={(event) => {
+                    const nextMethod = event.target.value as FnbPaymentMethod;
+                    setMethod(nextMethod);
+                    if (nextMethod !== "EDC") {
+                      setEdcBankName("");
+                      setEdcCardLast4("");
+                    }
+                  }}
+                >
+                  {fnbPaymentMethods.map((option) => (
+                    <option key={option} value={option}>
+                      {fnbPaymentLabel(option)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {method === "CASH" ? (
+                <>
+                  <label className={pos.checkoutField}>
+                    Uang diterima
+                    <MoneyInput
+                      ariaLabel="Uang diterima"
+                      disabled={working}
+                      onChange={setReceived}
+                      value={received}
+                    />
+                  </label>
+                  <div className={pos.cartTotal}>
+                    <span>Kembalian</span>
+                    <output>
+                      {idr(Math.max(0, Number(received) - paymentTotal))}
+                    </output>
+                  </div>
+                </>
+              ) : null}
+              {method === "EDC" ? (
+                <>
+                  <label className={pos.checkoutField}>
+                    Nama bank
+                    <input
+                      autoComplete="off"
+                      disabled={working}
+                      maxLength={edcBankNameMaxLength}
+                      onChange={(event) => setEdcBankName(event.target.value)}
+                      placeholder="Contoh: BCA"
+                      required
+                      value={edcBankName}
+                    />
+                  </label>
+                  <label className={pos.checkoutField}>
+                    4 digit terakhir kartu
+                    <input
+                      autoComplete="off"
+                      disabled={working}
+                      inputMode="numeric"
+                      onChange={(event) => {
+                        if (/^[0-9]{0,4}$/u.test(event.target.value)) {
+                          setEdcCardLast4(event.target.value);
+                        }
+                      }}
+                      pattern="[0-9]{4}"
+                      placeholder="Contoh: 0123"
+                      required
+                      value={edcCardLast4}
+                    />
+                  </label>
+                </>
+              ) : null}
+              <button
+                className={pos.save}
+                disabled={working || !canConfirmPayment}
+                onClick={(event) => {
+                  if (event.currentTarget.form?.reportValidity())
+                    confirmPayment();
+                }}
+                type="button"
+              >
+                Konfirmasi pembayaran
+              </button>
+            </form>
+          ) : null}
+          {dialog.kind === "details" ? (
+            <div className={pos.dialogForm}>
+              <strong>{dialog.order.orderCode}</strong>
+              <p>{dialog.order.customerName ?? "Pelanggan"}</p>
+              <ul className={pos.detailsItems}>
+                {dialog.order.items.map((item) => (
+                  <li key={item.id}>
+                    <div>
+                      <strong>
+                        {Number(item.quantity)} × {item.name}
+                      </strong>
+                      <small>{idr(item.unitPriceIdr)} / item</small>
+                      {item.notes ? <small>{item.notes}</small> : null}
+                    </div>
+                    <span>{idr(item.totalIdr)}</span>
+                  </li>
+                ))}
+              </ul>
+              {dialog.order.notes ? <p>{dialog.order.notes}</p> : null}
+              {detailTotals?.service ? (
+                <p>Service {idr(detailTotals.service)}</p>
+              ) : null}
+              {detailTotals?.tax ? <p>Pajak {idr(detailTotals.tax)}</p> : null}
+              {detailTotals?.discount ? (
+                <p>Diskon {idr(detailTotals.discount)}</p>
+              ) : null}
+              <div className={pos.cartTotal}>
+                <span>Total tagihan</span>
+                <strong>{idr(dialog.order.orderTotalIdr)}</strong>
+              </div>
+              {canManageCharge && canPrintOrder(dialog.order) ? (
+                <button
+                  className={pos.printButton}
+                  onClick={() =>
+                    open({ kind: "receipt", orderId: dialog.order.id })
+                  }
+                  type="button"
+                >
+                  Nota RawBT
+                </button>
+              ) : null}
+              {["ENTERED", "ACCEPTED", "PREPARING", "READY"].includes(
+                dialog.order.status,
+              ) ? (
+                <button
+                  className={pos.remove}
+                  onClick={() => {
+                    setCancelReason("");
+                    open({ kind: "cancel", order: dialog.order });
+                  }}
+                  type="button"
+                >
+                  Batalkan pesanan
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {dialog.kind === "cancel" ? (
+            <form className={pos.dialogForm} onSubmit={cancelOrder}>
+              <p>{dialog.order.orderCode}</p>
+              <label className={pos.checkoutField}>
+                Alasan pembatalan
+                <textarea
+                  disabled={working}
+                  maxLength={1000}
+                  onChange={(event) => setCancelReason(event.target.value)}
+                  required
+                  rows={3}
+                  value={cancelReason}
+                />
+              </label>
+              {(dialog.order.stockDeductedUnits ?? 0) > 0 ? (
+                <p className={pos.dialogHint}>
+                  Stok yang sempat terpotong dikembalikan otomatis untuk produk
+                  dengan Pantau stok aktif di Pengaturan.
+                </p>
+              ) : null}
+              <button
+                className={pos.save}
+                disabled={working || cancelReason.trim().length < 3}
+                type="submit"
+              >
+                Konfirmasi pembatalan
+              </button>
+            </form>
+          ) : null}
+        </FnbDialog>
+      ) : null}
     </div>
   );
 }

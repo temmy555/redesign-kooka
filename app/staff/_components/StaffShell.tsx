@@ -42,6 +42,12 @@ const navigation: NavigationItem[] = [
     permissions: ["fnb.order.manage"],
   },
   {
+    href: "/staff/stock",
+    label: "Stok",
+    short: "ST",
+    permissions: ["commercial.view"],
+  },
+  {
     href: "/staff/attendance",
     label: "Absensi",
     short: "AB",

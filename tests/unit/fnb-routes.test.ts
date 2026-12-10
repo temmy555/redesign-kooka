@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PDFDocument } from "pdf-lib";
+import { AppError } from "../../src/platform/errors";
 
 const mocks = vi.hoisted(() => ({
   requireCurrentSession: vi.fn(),
@@ -53,6 +54,7 @@ import {
   POST as orderPost,
 } from "../../app/api/staff/fnb/orders/route";
 import { GET as invoiceGet } from "../../app/api/staff/fnb/orders/[orderId]/invoice/route";
+import { GET as receiptGet } from "../../app/api/staff/fnb/orders/[orderId]/receipt/route";
 
 const U1 = "11111111-1111-4111-a111-111111111111";
 const U2 = "22222222-2222-4222-a222-222222222222";
@@ -329,5 +331,139 @@ describe("Batch 5 menu and F&B routes", () => {
     );
     expect((await orderGet()).status).toBe(401);
     expect((await adminMenuGet()).status).toBe(401);
+  });
+
+  it("produces a 32-column ESC/POS receipt with the verified standalone total", async () => {
+    mocks.getStandaloneFoodInvoice.mockResolvedValue({
+      ...(await mocks.getStandaloneFoodInvoice()),
+      serviceChargeIdr: 2_000,
+      taxIdr: 1_000,
+      discountIdr: 3_000,
+    });
+    const response = await receiptGet(
+      new Request(`http://localhost/api/staff/fnb/orders/${U1}/receipt`),
+      { params: Promise.resolve({ orderId: U1 }) },
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    const { preview, base64 } = await response.json();
+    expect(preview).not.toMatch(/NOTA F&B|Tamu:|Budi/u);
+    expect(preview).toContain("Order: FNB-26080301");
+    expect(preview).toContain("Receipt: FRC-001");
+    expect(preview.split("\n")).toContain("Teh");
+    expect(preview).toMatch(/Service charge +Rp2\.000/u);
+    expect(preview).toMatch(/Tax +Rp1\.000/u);
+    expect(preview).toMatch(/Discount +-Rp3\.000/u);
+    expect(preview).toMatch(/TOTAL PAID +Rp40\.000/u);
+    expect(preview).toContain("Payment: Cash");
+    expect(preview).toContain("Thank you");
+    expect(preview.split("\n").every((line: string) => line.length <= 32)).toBe(
+      true,
+    );
+    expect(Buffer.from(base64, "base64").toString("ascii")).toBe(
+      `\x1b@\x1b!\x00${preview}\n\n\n\n`,
+    );
+  });
+
+  it.each(["QRIS", "EDC", "BANK_TRANSFER"])(
+    "prints the payment label for %s",
+    async (method) => {
+      mocks.getStandaloneFoodInvoice.mockResolvedValue({
+        ...(await mocks.getStandaloneFoodInvoice()),
+        paymentMethod: method,
+      });
+      const response = await receiptGet(
+        new Request(`http://localhost/api/staff/fnb/orders/${U1}/receipt`),
+        { params: Promise.resolve({ orderId: U1 }) },
+      );
+      expect(response.status).toBe(200);
+      expect((await response.json()).preview).toContain(
+        `Payment: ${method === "BANK_TRANSFER" ? "Bank transfer" : method}`,
+      );
+    },
+  );
+
+  it.each([
+    { method: "QRIS" },
+    { method: "EDC", edcBankName: "  BCA ", edcCardLast4: "0123" },
+  ])("accepts %j as a new POS payment", async (payment) => {
+    const response = await orderPost(
+      request("/api/staff/fnb/orders", {
+        action: "RECORD_STANDALONE_PAYMENT",
+        foodOrderId: U1,
+        amountIdr: 40_000,
+        recipientName: "Budi",
+        ...payment,
+      }),
+    );
+    expect(response.status).toBe(201);
+    expect(mocks.recordStandaloneFoodPayment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: payment.method,
+        edcBankName: payment.edcBankName?.trim(),
+        edcCardLast4: payment.edcCardLast4,
+      }),
+    );
+  });
+
+  it.each([
+    { method: "EDC" },
+    { method: "EDC", edcBankName: "  ", edcCardLast4: "0123" },
+    { method: "EDC", edcBankName: "BCA", edcCardLast4: "01234" },
+    { method: "EDC", edcBankName: "BCA", edcCardLast4: "12AB" },
+    { method: "EDC", edcBankName: "BCA", edcCardLast4: 1234 },
+    { method: "QRIS", edcBankName: "BCA", edcCardLast4: "0123" },
+    { method: "BANK_TRANSFER" },
+    { method: "OTHER" },
+  ])("rejects invalid or legacy POS payment %j", async (payment) => {
+    const response = await orderPost(
+      request("/api/staff/fnb/orders", {
+        action: "RECORD_STANDALONE_PAYMENT",
+        foodOrderId: U1,
+        amountIdr: 40_000,
+        recipientName: "Budi",
+        ...payment,
+      }),
+    );
+    expect(response.status).toBe(400);
+    expect(mocks.recordStandaloneFoodPayment).not.toHaveBeenCalled();
+  });
+
+  it("withholds both receipt formats when no verified standalone payment is available", async () => {
+    mocks.getStandaloneFoodInvoice.mockRejectedValue(
+      new AppError("NOT_FOUND", "Invoice belum tersedia"),
+    );
+    const params = { params: Promise.resolve({ orderId: U1 }) };
+    const [rawBt, pdf] = await Promise.all([
+      receiptGet(
+        new Request(`http://localhost/api/staff/fnb/orders/${U1}/receipt`),
+        params,
+      ),
+      invoiceGet(
+        new Request(`http://localhost/api/staff/fnb/orders/${U1}/invoice`),
+        params,
+      ),
+    ]);
+    expect(rawBt.status).toBe(404);
+    expect(pdf.status).toBe(404);
+    expect(await rawBt.json()).not.toHaveProperty("base64");
+  });
+
+  it("creates a POS order through the existing order endpoint", async () => {
+    const response = await orderPost(
+      request("/api/staff/fnb/orders", {
+        action: "CREATE_POS_ORDER",
+        settlementRoute: "STANDALONE",
+        customerName: "Budi",
+        items: [{ menuItemId: U1, quantity: 1 }],
+      }),
+    );
+    expect(response.status).toBe(201);
+    expect(mocks.createPaperFoodOrder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: "POS",
+        customerName: "Budi",
+      }),
+    );
   });
 });

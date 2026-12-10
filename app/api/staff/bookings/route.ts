@@ -13,6 +13,7 @@ import {
   requirePermission,
 } from "../../../../src/platform/authorization";
 import { AppError, toErrorResponse } from "../../../../src/platform/errors";
+import { toJakartaDateString } from "../../../../src/platform/clock";
 import { getActivePropertyId } from "../../../../src/platform/property";
 import { requireCurrentSession } from "../../../../src/platform/session";
 import {
@@ -111,6 +112,19 @@ export async function GET(request?: Request) {
     const status = (url.searchParams.get("status") ?? "ALL")
       .trim()
       .slice(0, 40);
+    const arrivalDate =
+      url.searchParams.get("arrival") === "today"
+        ? toJakartaDateString()
+        : null;
+    const arrivalFilter = arrivalDate
+      ? sql`and r.status in ('ON_HOLD', 'CONFIRMED')
+        and exists (
+          select 1 from reservation_rooms arrival
+          where arrival.reservation_id = r.id
+            and arrival.line_status = 'ACTIVE'
+            and arrival.check_in_date = ${arrivalDate}::date
+        )`
+      : sql``;
     const database = getDatabase();
     const [countResult, result] = await Promise.all([
       database.execute<{ total: string }>(sql`
@@ -133,6 +147,7 @@ export async function GET(request?: Request) {
             or r.booker_name ilike ${`%${search}%`}
             or r.booker_email ilike ${`%${search}%`})
           and (${status} = 'ALL' or r.status = ${status})
+          ${arrivalFilter}
       `),
       database.execute<BookingDeskRow>(sql`
       with paged_reservations as (
@@ -155,6 +170,7 @@ export async function GET(request?: Request) {
             or r.booker_name ilike ${`%${search}%`}
             or r.booker_email ilike ${`%${search}%`})
           and (${status} = 'ALL' or r.status = ${status})
+          ${arrivalFilter}
         order by r.created_at desc, r.id desc
         limit ${pagination.pageSize} offset ${pagination.offset}
       )

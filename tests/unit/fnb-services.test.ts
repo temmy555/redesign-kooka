@@ -246,43 +246,59 @@ describe("Batch 5 F&B domain and services", () => {
     expect(menu.displayRates).toEqual({ USD: 0.000061, AUD: 0.000092 });
   });
 
-  it("creates a standalone paper order with immutable price snapshots", async () => {
-    const tx = queuedDatabase({
-      selects: [[], [menuRow, secondMenuRow]],
-      executes: [orderSequence],
-      returns: [
-        [{ id: U2, orderCode: "FNB-26080301" }],
-        [{ id: U4 }],
-        [{ id: U5 }],
-      ],
-    });
-    mocks.tx = tx;
-    await expect(
-      createPaperFoodOrder({
-        propertyId: U1,
-        session,
-        idempotencyKey: "paper-001",
-        settlementRoute: "STANDALONE",
-        customerName: "Budi",
-        items: [
-          { menuItemId: U3, quantity: 2 },
-          { menuItemId: U5, quantity: 1, notes: "Tanpa gula" },
+  it.each([
+    {
+      source: undefined,
+      status: "PREPARING",
+      action: "fnb.paper_order.create",
+    },
+    {
+      source: "POS" as const,
+      status: "ENTERED",
+      action: "fnb.pos_order.create",
+    },
+  ])(
+    "creates a standalone order with the intake status and immutable prices ($status)",
+    async ({ source, status, action }) => {
+      const tx = queuedDatabase({
+        selects: [[], [menuRow, secondMenuRow]],
+        executes: [orderSequence],
+        returns: [
+          [{ id: U2, orderCode: "FNB-26080301" }],
+          [{ id: U4 }],
+          [{ id: U5 }],
         ],
-        now: orderNow,
-      }),
-    ).resolves.toMatchObject({
-      orderId: U2,
-      orderCode: "FNB-26080301",
-      paperReference: "26080301",
-      settlementRoute: "STANDALONE",
-      orderTotalIdr: 70_000,
-      items: [{ id: U4 }, { id: U5 }],
-    });
-    expect(mocks.recordAuditEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "fnb.paper_order.create" }),
-      tx,
-    );
-  });
+      });
+      mocks.tx = tx;
+      await expect(
+        createPaperFoodOrder({
+          propertyId: U1,
+          session,
+          idempotencyKey: "paper-001",
+          source,
+          settlementRoute: "STANDALONE",
+          customerName: "Budi",
+          items: [
+            { menuItemId: U3, quantity: 2 },
+            { menuItemId: U5, quantity: 1, notes: "Tanpa gula" },
+          ],
+          now: orderNow,
+        }),
+      ).resolves.toMatchObject({
+        orderId: U2,
+        orderCode: "FNB-26080301",
+        paperReference: "26080301",
+        status,
+        settlementRoute: "STANDALONE",
+        orderTotalIdr: 70_000,
+        items: [{ id: U4 }, { id: U5 }],
+      });
+      expect(mocks.recordAuditEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ action }),
+        tx,
+      );
+    },
+  );
 
   it("honors a confirmed printed-price override", async () => {
     mocks.tx = queuedDatabase({
@@ -551,33 +567,61 @@ describe("Batch 5 F&B domain and services", () => {
     });
   });
 
-  it("records an exact standalone payment and receipt", async () => {
-    mocks.tx = queuedDatabase({
-      selects: [
-        [
-          {
-            id: U2,
-            orderCode: "FNB-001",
-            status: "COMPLETED",
-            settlementRoute: "STANDALONE",
-          },
+  it.each(["CASH", "QRIS", "EDC"] as const)(
+    "records an exact %s payment and receipt",
+    async (method) => {
+      const db = queuedDatabase({
+        selects: [
+          [
+            {
+              id: U2,
+              orderCode: "FNB-001",
+              status: "COMPLETED",
+              settlementRoute: "STANDALONE",
+            },
+          ],
+          [{ totalIdr: "20000" }, { totalIdr: "10000" }],
+          [],
         ],
-        [{ totalIdr: "20000" }, { totalIdr: "10000" }],
-        [],
-      ],
-      returns: [[{ id: U3 }], [{ id: U4 }]],
-    });
+        returns: [[{ id: U3 }], [{ id: U4 }]],
+      });
+      mocks.tx = db;
+      const edcDetails =
+        method === "EDC"
+          ? { edcBankName: "BCA", edcCardLast4: "0123" }
+          : { edcBankName: undefined, edcCardLast4: undefined };
+      await expect(
+        recordStandaloneFoodPayment({
+          propertyId: U1,
+          session,
+          idempotencyKey: "pay-food",
+          foodOrderId: U2,
+          method,
+          ...edcDetails,
+          amountIdr: 30_000,
+          recipientName: "Budi",
+        }),
+      ).resolves.toMatchObject({ paymentId: U3, receiptId: U4 });
+      expect(db.insert.mock.results[0]?.value.values).toHaveBeenCalledWith(
+        expect.objectContaining({ method, ...edcDetails }),
+      );
+    },
+  );
+
+  it("validates EDC details before opening the payment transaction", async () => {
     await expect(
       recordStandaloneFoodPayment({
         propertyId: U1,
         session,
-        idempotencyKey: "pay-food",
+        idempotencyKey: "invalid-edc",
         foodOrderId: U2,
-        method: "CASH",
+        method: "EDC",
+        edcBankName: "BCA",
         amountIdr: 30_000,
         recipientName: "Budi",
       }),
-    ).resolves.toMatchObject({ paymentId: U3, receiptId: U4 });
+    ).rejects.toThrow("4 digit terakhir");
+    expect(mocks.withIdempotency).not.toHaveBeenCalled();
   });
 
   it("lists the F&B queue with permission enforcement", async () => {

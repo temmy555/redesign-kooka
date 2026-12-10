@@ -28,6 +28,16 @@ import {
   publicDateFromToday,
 } from "../../app/PublicFormControls";
 import { approvedBaselineLanding } from "../../src/modules/content/default-content";
+import {
+  getLandingHeroImage,
+  LANDING_HERO_ALT,
+  LANDING_HERO_IMAGE,
+} from "../../src/modules/content/landing-hero";
+import {
+  LANDING_DINING_IMAGE,
+  LANDING_EXPERIENCE_IMAGES,
+  LANDING_GALLERY_IMAGES,
+} from "../../src/modules/content/landing-photos";
 
 const U1 = "11111111-1111-4111-a111-111111111111";
 const search: SearchInput = {
@@ -159,6 +169,7 @@ describe("Batch 4 public pages", () => {
     };
     const html = renderToStaticMarkup(<LandingPage initialData={data} />);
     expect(html).toContain("Dari dapur KOOKA");
+    expect(html).toContain(encodeURIComponent(LANDING_DINING_IMAGE));
     expect(html).toContain("Nasi Goreng KOOKA");
     expect(html).toContain(
       "Nikmati pilihan makanan dan minuman yang dapat dipesan dengan mudah",
@@ -216,11 +227,30 @@ describe("Batch 4 public pages", () => {
     ];
     const html = renderToStaticMarkup(<LandingPage initialData={empty} />);
     expect(html).toContain("Unpublished room media");
-    expect(html).toContain("%2Fimages%2Fkooka-assets%2Fark-05044.jpg");
-    expect(html).toContain("%2Fimages%2Fkooka-assets%2Fark-05080.jpg");
-    expect(html).toContain("%2Fimages%2Fkooka-assets%2Fark-05070.jpg");
+    expect(html).toContain(encodeURIComponent(LANDING_HERO_IMAGE));
+    for (const photo of [
+      ...LANDING_EXPERIENCE_IMAGES,
+      ...LANDING_GALLERY_IMAGES,
+    ])
+      expect(html).toContain(encodeURIComponent(photo));
     expect(html).toContain("Surabaya");
     expect(html).toContain("Check availability");
+  });
+
+  it("replaces the old default hero URL in published content", () => {
+    expect(
+      getLandingHeroImage(
+        {
+          key: "hero",
+          type: "HERO",
+          content: {
+            imageUrl: "/images/kooka-assets/ark-05080.jpg",
+            imageAlt: "Entrance",
+          },
+        },
+        "en",
+      ),
+    ).toEqual({ src: LANDING_HERO_IMAGE, alt: LANDING_HERO_ALT.en });
   });
 
   it("prefers published CMS media over editorial image fallbacks", () => {

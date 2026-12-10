@@ -88,6 +88,12 @@ export async function GET(request?: Request) {
     const status = (url.searchParams.get("status") ?? "ALL")
       .trim()
       .slice(0, 40);
+    const folioId = url.searchParams.get("folioId");
+    if (folioId !== null && !z.string().uuid().safeParse(folioId).success)
+      throw new AppError("VALIDATION_ERROR", "Tagihan pembayaran tidak valid");
+    const folioFilter = folioId
+      ? sql`and p.folio_id = ${folioId}::uuid`
+      : sql``;
     const database = getDatabase();
     const [countResult, result] = await Promise.all([
       database.execute<{ total: string }>(sql`
@@ -102,6 +108,7 @@ export async function GET(request?: Request) {
             or r.booker_name ilike ${`%${search}%`}
             or coalesce(p.reference, '') ilike ${`%${search}%`})
           and (${status} = 'ALL' or p.status = ${status})
+          ${folioFilter}
       `),
       database.execute<PaymentDeskRow>(sql`
       select p.id, p.payment_code as "paymentCode", r.booking_code as "bookingCode",
@@ -118,6 +125,7 @@ export async function GET(request?: Request) {
           or r.booker_name ilike ${`%${search}%`}
           or coalesce(p.reference, '') ilike ${`%${search}%`})
         and (${status} = 'ALL' or p.status = ${status})
+        ${folioFilter}
       order by case when p.status = 'PENDING_VERIFICATION' then 0 else 1 end,
         p.created_at desc, p.id desc
       limit ${pagination.pageSize} offset ${pagination.offset}

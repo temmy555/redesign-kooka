@@ -5,6 +5,8 @@ import type {
   PublicLandingData,
   PublicLocale,
 } from "./contracts";
+import { getLandingHeroImage } from "./landing-hero";
+import { LANDING_DINING_IMAGE } from "./landing-photos";
 
 export type PublicGalleryCategory =
   "ROOMS" | "SPACES" | "FACILITIES" | "DINING" | "VIDEOS";
@@ -34,11 +36,6 @@ function strings(section: LandingSection | undefined, key: string) {
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === "string")
     : [];
-}
-
-function value(section: LandingSection | undefined, key: string) {
-  const candidate = section?.content[key];
-  return typeof candidate === "string" ? candidate.trim() : "";
 }
 
 function imageCategory(
@@ -113,25 +110,14 @@ export function buildPublicGalleryItems(
     );
   }
 
-  const heroImage =
-    hero?.media?.[0]?.url ||
-    value(hero, "imageUrl") ||
-    "/images/kooka-assets/ark-05080.jpg";
+  const heroImage = getLandingHeroImage(hero, locale);
   add({
     id: "hero-image",
     kind: "IMAGE",
     category: "SPACES",
-    src: heroImage,
-    alt:
-      hero?.media?.[0]?.alt ||
-      (locale === "id"
-        ? "Suasana KOOKA Residence Surabaya"
-        : "The atmosphere at KOOKA Residence Surabaya"),
-    caption:
-      hero?.media?.[0]?.caption ||
-      (locale === "id"
-        ? "KOOKA Residence Surabaya"
-        : "KOOKA Residence Surabaya"),
+    src: heroImage.src,
+    alt: heroImage.alt,
+    caption: hero?.media?.[0]?.caption || "KOOKA Residence Surabaya",
   });
 
   addSectionImages(
@@ -184,7 +170,7 @@ export function buildPublicGalleryItems(
       kind: "VIDEO",
       category: "VIDEOS",
       src: heroVideo.url,
-      poster: authenticImage(heroImage),
+      poster: authenticImage(heroImage.src),
       alt:
         heroVideo.alt ||
         (locale === "id"
@@ -203,7 +189,7 @@ export function buildPublicGalleryItems(
       id: "kooka-kitchen",
       kind: "IMAGE",
       category: "DINING",
-      src: "/images/agoda-kooka/dining-food-beverages.jpg",
+      src: LANDING_DINING_IMAGE,
       alt:
         locale === "id"
           ? "Makanan dan minuman dari dapur KOOKA"

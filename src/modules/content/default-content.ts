@@ -3,20 +3,24 @@ import type {
   PublicLandingData,
   PublicLocale,
 } from "./contracts";
+import { LANDING_HERO_ALT, LANDING_HERO_IMAGE } from "./landing-hero";
+import {
+  LANDING_EXPERIENCE_IMAGES,
+  LANDING_GALLERY_IMAGES,
+} from "./landing-photos";
 
 const baselineSections: LandingSection[] = [
   {
     key: "hero",
     type: "HERO",
     content: {
-      eyebrow: "Urban Tropical Retreat · Surabaya",
       title: "Hunian tenang & nyaman di Surabaya.",
       titleAccent: "nyaman di Surabaya.",
       body: "Beristirahatlah di rumah taman kami yang asri. Nikmati suasana hijau dan ruang yang personal, tetap dekat dengan kebutuhan kota.",
       bookingNote:
         "Pesan langsung untuk pengalaman menginap yang lebih personal",
-      imageUrl: "/images/kooka-assets/ark-05080.jpg",
-      imageAlt: "Pintu masuk KOOKA Residence Surabaya",
+      imageUrl: LANDING_HERO_IMAGE,
+      imageAlt: LANDING_HERO_ALT.id,
       imageLabel: "KOOKA Residence",
       sectionCaption: "Foto dan video dari aset terbaru KOOKA",
     },
@@ -68,11 +72,7 @@ const baselineSections: LandingSection[] = [
         "Kamar yang intim untuk istirahat yang tenang",
         "Layanan hangat dan personal selama menginap",
       ],
-      images: [
-        "/images/kooka-assets/ark-05100.jpg",
-        "/images/kooka-assets/ark-05070.jpg",
-        "/images/kooka-assets/img-4444.jpg",
-      ],
+      images: [...LANDING_EXPERIENCE_IMAGES],
     },
   },
   {
@@ -83,11 +83,7 @@ const baselineSections: LandingSection[] = [
       title: "Suasana, kamar, dan momen di KOOKA.",
       titleAccent: "momen di KOOKA.",
       quote: "A slower, softer way to stay in Surabaya.",
-      images: [
-        "/images/kooka-assets/ark-05090.jpg",
-        "/images/kooka-assets/ark-05120.jpg",
-        "/images/kooka-assets/img-4465.jpg",
-      ],
+      images: [...LANDING_GALLERY_IMAGES],
     },
   },
   {
@@ -148,13 +144,12 @@ const baselineSections: LandingSection[] = [
 
 const englishByKey: Record<string, Record<string, unknown>> = {
   hero: {
-    eyebrow: "Urban Tropical Retreat · Surabaya",
     title: "A calm, comfortable stay in Surabaya.",
     titleAccent: "comfortable stay in Surabaya.",
     body: "Rest in our leafy garden home. Enjoy green surroundings and personal spaces while staying close to the city’s essentials.",
     bookingNote: "Book direct for a more personal stay",
-    imageUrl: "/images/kooka-assets/ark-05080.jpg",
-    imageAlt: "Entrance to KOOKA Residence Surabaya",
+    imageUrl: LANDING_HERO_IMAGE,
+    imageAlt: LANDING_HERO_ALT.en,
     imageLabel: "KOOKA Residence",
     sectionCaption: "Photos and video from latest KOOKA assets",
   },
@@ -194,22 +189,14 @@ const englishByKey: Record<string, Record<string, unknown>> = {
       "Intimate rooms made for restful sleep",
       "Warm, personal care throughout your stay",
     ],
-    images: [
-      "/images/kooka-assets/ark-05100.jpg",
-      "/images/kooka-assets/ark-05070.jpg",
-      "/images/kooka-assets/img-4444.jpg",
-    ],
+    images: [...LANDING_EXPERIENCE_IMAGES],
   },
   gallery: {
     eyebrow: "A quiet corner of the city",
     title: "The atmosphere, rooms and moments at KOOKA.",
     titleAccent: "moments at KOOKA.",
     quote: "A slower, softer way to stay in Surabaya.",
-    images: [
-      "/images/kooka-assets/ark-05090.jpg",
-      "/images/kooka-assets/ark-05120.jpg",
-      "/images/kooka-assets/img-4465.jpg",
-    ],
+    images: [...LANDING_GALLERY_IMAGES],
   },
   location: {
     eyebrow: "Location",

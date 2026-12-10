@@ -10,7 +10,9 @@ import {
   gt,
   inArray,
   isNull,
+  lt,
   lte,
+  ne,
   notInArray,
   or,
   sql,
@@ -27,6 +29,7 @@ import {
   foodOrders,
   menuCategories,
   menuItems,
+  menuItemStockMovements,
   menuItemVersions,
   properties,
   roomStays,
@@ -43,10 +46,16 @@ import { stableRequestHash } from "../booking/domain";
 import { calculateNightAmounts } from "../booking/domain";
 import type { PublicMenuCategory, PublicMenuData } from "../content/contracts";
 import {
+  cardLast4Pattern,
+  edcBankNameMaxLength,
+  type FnbPaymentMethod,
+} from "./fnb-payment";
+import {
   foodOrderStatusLabel,
   foodOrderStatusesForFilter,
   type FoodOrderStatus,
 } from "./fnb-status";
+import { fnbStockMaximum } from "./fnb-stock";
 
 export interface FnbStaffSession {
   user: { id: string };
@@ -140,6 +149,7 @@ export function formatDailyFoodOrderReference(
 export async function getPublicMenu(params: {
   propertyId: string;
   locale: "id" | "en";
+  includeStock?: boolean;
   now?: Date;
 }): Promise<PublicMenuData> {
   const now = params.now ?? new Date();
@@ -155,6 +165,9 @@ export async function getPublicMenu(params: {
       itemCode: menuItems.code,
       itemSortOrder: menuItems.sortOrder,
       available: menuItems.currentlyAvailable,
+      stockTracked: menuItems.stockTracked,
+      stockQuantity: menuItems.stockQuantity,
+      stockUnit: menuItems.stockUnit,
       versionId: menuItemVersions.id,
       versionNumber: menuItemVersions.versionNumber,
       nameId: menuItemVersions.nameId,
@@ -252,6 +265,9 @@ export async function getPublicMenu(params: {
         item.descriptionId ??
         item.descriptionEn,
       available: item.available,
+      ...(params.includeStock && item.stockTracked
+        ? { stock: { quantity: item.stockQuantity, unit: item.stockUnit } }
+        : {}),
       priceIdr: Number(item.priceIdr),
       estimatedTotalIdr: amounts.totalAmountIdr,
       taxIncluded: Boolean(item.taxInclusive),
@@ -283,6 +299,7 @@ export async function createPaperFoodOrder(params: {
   session: FnbStaffSession;
   idempotencyKey: string;
   settlementRoute: "STANDALONE" | "ROOM_CHARGE";
+  source?: "POS";
   customerName?: string;
   notes?: string;
   roomStayId?: string;
@@ -316,11 +333,14 @@ export async function createPaperFoodOrder(params: {
       "Between one and 50 food order items are required",
     );
   }
+  const isPos = params.source === "POS";
+  const initialStatus = isPos ? "ENTERED" : "PREPARING";
+  const action = isPos ? "fnb.pos_order.create" : "fnb.paper_order.create";
   const now = params.now ?? new Date();
   const orderDate = toJakartaDateString(now);
   return withIdempotency(
     {
-      scope: "fnb.paper_order.create",
+      scope: action,
       key: params.idempotencyKey,
       requestHash: stableRequestHash({ ...params, session: undefined }),
       ownerUserId: params.session.user.id,
@@ -385,14 +405,21 @@ export async function createPaperFoodOrder(params: {
         }
       }
 
-      const requestedIds = [
-        ...new Set(params.items.map((item) => item.menuItemId)),
-      ];
-      const menuRows = await tx
+      const quantities = new Map<string, number>();
+      for (const item of params.items)
+        quantities.set(
+          item.menuItemId,
+          (quantities.get(item.menuItemId) ?? 0) + item.quantity,
+        );
+      const requestedIds = [...quantities.keys()];
+      const menuQuery = tx
         .select({
           itemId: menuItems.id,
           itemCode: menuItems.code,
           available: menuItems.currentlyAvailable,
+          stockTracked: menuItems.stockTracked,
+          stockQuantity: menuItems.stockQuantity,
+          stockUnit: menuItems.stockUnit,
           versionId: menuItemVersions.id,
           versionNumber: menuItemVersions.versionNumber,
           nameId: menuItemVersions.nameId,
@@ -419,6 +446,7 @@ export async function createPaperFoodOrder(params: {
           and(
             inArray(menuItems.id, requestedIds),
             eq(menuCategories.propertyId, params.propertyId),
+            isPos ? eq(menuCategories.status, "ACTIVE") : undefined,
             eq(menuItems.status, "ACTIVE"),
             eq(menuItems.currentlyAvailable, true),
             eq(menuItemVersions.lifecycleStatus, "ACTIVE"),
@@ -429,7 +457,10 @@ export async function createPaperFoodOrder(params: {
             ),
           ),
         )
-        .orderBy(desc(menuItemVersions.effectiveFrom));
+        .orderBy(asc(menuItems.id), desc(menuItemVersions.effectiveFrom));
+      const menuRows = await (isPos
+        ? menuQuery.for("update", { of: menuItems })
+        : menuQuery);
       const active = new Map<string, (typeof menuRows)[number]>();
       for (const row of menuRows)
         if (!active.has(row.itemId)) active.set(row.itemId, row);
@@ -438,6 +469,18 @@ export async function createPaperFoodOrder(params: {
           "CONFLICT",
           "One or more menu items are unavailable",
         );
+      }
+      const stockItems = isPos
+        ? [...active.values()].filter((menu) => menu.stockTracked)
+        : [];
+      for (const menu of stockItems) {
+        const requested = quantities.get(menu.itemId)!;
+        if (requested > menu.stockQuantity) {
+          const reason = menu.stockQuantity
+            ? `hanya tersisa ${menu.stockQuantity} ${menu.stockUnit}`
+            : "stok habis";
+          throw new AppError("CONFLICT", `${menu.nameId}: ${reason}.`);
+        }
       }
 
       let roomTarget:
@@ -551,7 +594,7 @@ export async function createPaperFoodOrder(params: {
           folioId: roomTarget?.folioId,
           billingBucketId: roomTarget?.billingBucketId,
           settlementRoute: params.settlementRoute,
-          status: "PREPARING",
+          status: initialStatus,
           customerName: params.customerName ?? roomTarget?.leadGuestName,
           notes: params.notes,
           enteredByUserId: params.session.user.id,
@@ -560,6 +603,28 @@ export async function createPaperFoodOrder(params: {
         })
         .returning({ id: foodOrders.id, orderCode: foodOrders.orderCode });
       if (!order) throw new Error("Failed to create food order");
+
+      const stockMovements = [];
+      for (const menu of stockItems) {
+        const quantity = quantities.get(menu.itemId)!;
+        await tx
+          .update(menuItems)
+          .set({
+            stockQuantity: menu.stockQuantity - quantity,
+            updatedAt: now,
+            updatedByUserId: params.session.user.id,
+          })
+          .where(eq(menuItems.id, menu.itemId));
+        stockMovements.push({
+          menuItemId: menu.itemId,
+          foodOrderId: order.id,
+          quantityDelta: -quantity,
+          stockUnit: menu.stockUnit,
+          createdByUserId: params.session.user.id,
+        });
+      }
+      if (stockMovements.length)
+        await tx.insert(menuItemStockMovements).values(stockMovements);
 
       let orderTotalIdr = 0;
       const createdItems: Array<{ id: string; folioEntryId: string | null }> =
@@ -598,7 +663,7 @@ export async function createPaperFoodOrder(params: {
             discountAmountIdr: String(amounts.discountAmountIdr),
             totalIdr: String(amounts.totalAmountIdr),
             priceTaxSnapshot: {
-              source: "PAPER_ROOM_FORM",
+              source: isPos ? "POS" : "PAPER_ROOM_FORM",
               menuItemId: menu.itemId,
               menuItemCode: menu.itemCode,
               menuVersionId: menu.versionId,
@@ -670,9 +735,9 @@ export async function createPaperFoodOrder(params: {
       }
       await tx.insert(foodOrderEvents).values({
         foodOrderId: order.id,
-        action: "PAPER_ORDER_ENTERED",
-        toStatus: "PREPARING",
-        notes: `Paper ${paperReference}`,
+        action: isPos ? "POS_ORDER_ENTERED" : "PAPER_ORDER_ENTERED",
+        toStatus: initialStatus,
+        notes: isPos ? undefined : `Paper ${paperReference}`,
         actorUserId: params.session.user.id,
         createdByUserId: params.session.user.id,
       });
@@ -681,7 +746,7 @@ export async function createPaperFoodOrder(params: {
           propertyId: params.propertyId,
           actorUserId: params.session.user.id,
           actorType: "user",
-          action: "fnb.paper_order.create",
+          action,
           targetType: "food_order",
           targetId: order.id,
           after: {
@@ -702,7 +767,7 @@ export async function createPaperFoodOrder(params: {
           orderId: order.id,
           orderCode: order.orderCode,
           paperReference,
-          status: "PREPARING",
+          status: initialStatus,
           settlementRoute: params.settlementRoute,
           orderTotalIdr,
           items: createdItems,
@@ -777,6 +842,13 @@ export async function setRoomChargePrivilege(params: {
   );
 }
 
+const stockDeductedUnits = sql<number>`coalesce((
+  select -sum(stock.quantity_delta)
+  from menu_item_stock_movements stock
+  where stock.food_order_id = food_orders.id
+    and stock.quantity_delta < 0
+), 0)::int`;
+
 export async function getFoodOrderQueue(params: {
   propertyId: string;
   session: FnbStaffSession;
@@ -804,6 +876,7 @@ export async function getFoodOrderQueue(params: {
       folioId: foodOrders.folioId,
       notes: foodOrders.notes,
       createdAt: foodOrders.createdAt,
+      stockDeductedUnits,
     })
     .from(foodOrders)
     .where(
@@ -827,14 +900,11 @@ type FoodOrderQueueRow = {
   folioId: string | null;
   notes: string | null;
   createdAt: Date | string | null;
+  stockDeductedUnits?: number;
 };
 
-async function enrichFoodOrders(orders: FoodOrderQueueRow[]) {
-  if (orders.length === 0) return [];
-
-  const db = getDatabase();
-  const orderIds = orders.map((order) => order.id);
-  const items = await db
+function getFoodOrderItems(orderIds: string[]) {
+  return getDatabase()
     .select({
       id: foodOrderItems.id,
       foodOrderId: foodOrderItems.foodOrderId,
@@ -850,6 +920,14 @@ async function enrichFoodOrders(orders: FoodOrderQueueRow[]) {
     .from(foodOrderItems)
     .where(inArray(foodOrderItems.foodOrderId, orderIds))
     .orderBy(asc(foodOrderItems.createdAt), asc(foodOrderItems.id));
+}
+
+async function enrichFoodOrders(orders: FoodOrderQueueRow[]) {
+  if (orders.length === 0) return [];
+
+  const db = getDatabase();
+  const orderIds = orders.map((order) => order.id);
+  const items = await getFoodOrderItems(orderIds);
   const paymentRows = await db
     .select({
       foodOrderId: foodOrderPayments.foodOrderId,
@@ -911,6 +989,11 @@ async function enrichFoodOrders(orders: FoodOrderQueueRow[]) {
   });
 }
 
+export type FoodOrderListItem = Awaited<
+  ReturnType<typeof enrichFoodOrders>
+>[number];
+export type FoodOrderPaymentFilter = "ALL" | "UNPAID" | "PAID";
+
 export async function getFoodOrderPage(params: {
   propertyId: string;
   session: FnbStaffSession;
@@ -918,6 +1001,7 @@ export async function getFoodOrderPage(params: {
   pageSize: number;
   search?: string;
   status?: string;
+  payment?: FoodOrderPaymentFilter;
 }) {
   await requirePermission(
     params.session,
@@ -935,11 +1019,30 @@ export async function getFoodOrderPage(params: {
   const statusCondition = filteredStatuses
     ? inArray(foodOrders.status, filteredStatuses)
     : sql`true`;
+  const orderTotal = sql`(
+    select sum(item.total_idr) from food_order_items item
+    where item.food_order_id = food_orders.id
+  )`;
+  const standalone = sql`food_orders.settlement_route = 'STANDALONE'
+    and food_orders.status <> 'CANCELLED' and ${orderTotal} > 0`;
+  const fullyPaid = sql`exists (
+    select 1 from food_order_payments payment
+    where payment.food_order_id = food_orders.id and payment.status = 'PAID'
+    group by payment.food_order_id
+    having sum(payment.amount_idr) >= ${orderTotal}
+  )`;
+  const unpaidCondition = sql`${standalone} and not ${fullyPaid}`;
+  const paymentCondition = {
+    ALL: sql`true`,
+    UNPAID: unpaidCondition,
+    PAID: sql`${standalone} and ${fullyPaid}`,
+  }[params.payment ?? "ALL"];
   const offset = (params.page - 1) * params.pageSize;
   const database = getDatabase();
   const [countResult, rowsResult] = await Promise.all([
-    database.execute<{ total: string }>(sql`
-      select count(*)::text as total
+    database.execute<{ total: string; unpaidTotal: string }>(sql`
+      select (count(*) filter (where ${paymentCondition}))::text as total,
+        (count(*) filter (where ${unpaidCondition}))::text as "unpaidTotal"
       from food_orders
       where property_id = ${params.propertyId}
         and (${search} = '' or order_code ilike ${`%${search}%`}
@@ -951,13 +1054,14 @@ export async function getFoodOrderPage(params: {
       select id, order_code as "orderCode", paper_reference as "paperReference",
         settlement_route as "settlementRoute", status,
         customer_name as "customerName", room_stay_id as "roomStayId",
-        folio_id as "folioId", notes, created_at as "createdAt"
+        folio_id as "folioId", notes, created_at as "createdAt",
+        ${stockDeductedUnits} as "stockDeductedUnits"
       from food_orders
       where property_id = ${params.propertyId}
         and (${search} = '' or order_code ilike ${`%${search}%`}
           or paper_reference ilike ${`%${search}%`}
           or coalesce(customer_name, '') ilike ${`%${search}%`})
-        and ${statusCondition}
+        and ${statusCondition} and ${paymentCondition}
       order by created_at desc, id desc
       limit ${params.pageSize} offset ${offset}
     `),
@@ -965,6 +1069,7 @@ export async function getFoodOrderPage(params: {
   const totalItems = Number(countResult.rows[0]?.total ?? 0);
   return {
     orders: await enrichFoodOrders(rowsResult.rows),
+    unpaidTotal: Number(countResult.rows[0]?.unpaidTotal ?? 0),
     pagination: paginationMeta(params.page, params.pageSize, totalItems),
   };
 }
@@ -1025,6 +1130,7 @@ export async function getStandaloneFoodInvoice(params: {
         eq(foodOrders.id, params.foodOrderId),
         eq(foodOrders.propertyId, params.propertyId),
         eq(foodOrders.settlementRoute, "STANDALONE"),
+        ne(foodOrders.status, "CANCELLED"),
       ),
     )
     .limit(1);
@@ -1034,25 +1140,24 @@ export async function getStandaloneFoodInvoice(params: {
       "Invoice F&B tersedia setelah pembayaran standalone tercatat",
     );
 
-  const items = await db
-    .select({
-      id: foodOrderItems.id,
-      name: sql<string>`coalesce(${foodOrderItems.priceTaxSnapshot} ->> 'nameId', 'Menu')`,
-      quantity: foodOrderItems.quantity,
-      unitPriceIdr: foodOrderItems.unitPriceIdr,
-      taxAmountIdr: foodOrderItems.taxAmountIdr,
-      serviceChargeAmountIdr: foodOrderItems.serviceChargeAmountIdr,
-      discountAmountIdr: foodOrderItems.discountAmountIdr,
-      totalIdr: foodOrderItems.totalIdr,
-      notes: foodOrderItems.notes,
-    })
-    .from(foodOrderItems)
-    .where(eq(foodOrderItems.foodOrderId, document.foodOrderId))
-    .orderBy(asc(foodOrderItems.createdAt), asc(foodOrderItems.id));
+  const items = await getFoodOrderItems([document.foodOrderId]);
   if (!items.length)
     throw new AppError("CONFLICT", "Pesanan F&B tidak memiliki item");
+  const totals = foodOrderTotals(items);
+  if (
+    totals.totalIdr <= 0 ||
+    totals.totalIdr !== Number(document.paidAmountIdr)
+  )
+    throw new AppError(
+      "CONFLICT",
+      "Total invoice dan pembayaran F&B tidak sesuai",
+    );
 
-  const totals = items.reduce(
+  return { ...document, items, ...totals, currency: "IDR" as const };
+}
+
+function foodOrderTotals(items: Awaited<ReturnType<typeof getFoodOrderItems>>) {
+  return items.reduce(
     (result, item) => ({
       subtotalIdr:
         result.subtotalIdr + Number(item.unitPriceIdr) * Number(item.quantity),
@@ -1070,13 +1175,6 @@ export async function getStandaloneFoodInvoice(params: {
       totalIdr: 0,
     },
   );
-  if (totals.totalIdr !== Number(document.paidAmountIdr))
-    throw new AppError(
-      "CONFLICT",
-      "Total invoice dan pembayaran F&B tidak sesuai",
-    );
-
-  return { ...document, items, ...totals, currency: "IDR" as const };
 }
 
 export async function transitionFoodOrder(params: {
@@ -1148,6 +1246,8 @@ export async function cancelFoodOrder(params: {
   idempotencyKey: string;
   foodOrderId: string;
   reason: string;
+  /** Preserves the request hash when an older POS client retries a cancellation. */
+  returnStock?: boolean;
   serviceDate?: string;
 }) {
   await requirePermission(
@@ -1168,6 +1268,7 @@ export async function cancelFoodOrder(params: {
           id: foodOrders.id,
           status: foodOrders.status,
           settlementRoute: foodOrders.settlementRoute,
+          stockDeductedUnits,
         })
         .from(foodOrders)
         .where(
@@ -1180,6 +1281,62 @@ export async function cancelFoodOrder(params: {
         .for("update");
       if (!order) throw new AppError("NOT_FOUND", "Food order not found");
       assertFoodOrderTransition(order.status as FoodOrderStatus, "CANCELLED");
+      let returnedStockUnits = 0;
+      if (order.stockDeductedUnits > 0) {
+        const stockDebits = await tx
+          .select({
+            menuItemId: menuItemStockMovements.menuItemId,
+            quantityDelta: menuItemStockMovements.quantityDelta,
+            stockUnit: menuItemStockMovements.stockUnit,
+          })
+          .from(menuItemStockMovements)
+          .innerJoin(
+            menuItems,
+            eq(menuItems.id, menuItemStockMovements.menuItemId),
+          )
+          .where(
+            and(
+              eq(menuItemStockMovements.foodOrderId, order.id),
+              lt(menuItemStockMovements.quantityDelta, 0),
+              eq(menuItems.stockTracked, true),
+            ),
+          )
+          .orderBy(asc(menuItems.id))
+          .for("update", { of: menuItems });
+        const returnedMovements = [];
+        for (const debit of stockDebits) {
+          const quantity = -debit.quantityDelta;
+          const [restored] = await tx
+            .update(menuItems)
+            .set({
+              stockQuantity: sql`${menuItems.stockQuantity} + ${quantity}`,
+              updatedAt: new Date(),
+              updatedByUserId: params.session.user.id,
+            })
+            .where(
+              and(
+                eq(menuItems.id, debit.menuItemId),
+                lte(menuItems.stockQuantity, fnbStockMaximum - quantity),
+              ),
+            )
+            .returning({ id: menuItems.id });
+          if (!restored)
+            throw new AppError(
+              "CONFLICT",
+              "Stok tidak dapat dikembalikan karena melebihi batas penyimpanan.",
+            );
+          returnedMovements.push({
+            menuItemId: debit.menuItemId,
+            foodOrderId: order.id,
+            quantityDelta: quantity,
+            stockUnit: debit.stockUnit,
+            createdByUserId: params.session.user.id,
+          });
+          returnedStockUnits += quantity;
+        }
+        if (returnedMovements.length)
+          await tx.insert(menuItemStockMovements).values(returnedMovements);
+      }
       const entries = await tx
         .select()
         .from(folioEntries)
@@ -1258,7 +1415,7 @@ export async function cancelFoodOrder(params: {
           targetType: "food_order",
           targetId: order.id,
           before: { status: order.status },
-          after: { status: "CANCELLED", reversalIds },
+          after: { status: "CANCELLED", reversalIds, returnedStockUnits },
           reason: params.reason,
           result: "SUCCESS",
         },
@@ -1271,6 +1428,7 @@ export async function cancelFoodOrder(params: {
           foodOrderId: order.id,
           status: "CANCELLED",
           reversalIds,
+          returnedStockUnits,
           paidStandaloneRequiresRefund: payments.some(
             (payment) => payment.status === "PAID",
           ),
@@ -1285,9 +1443,11 @@ export async function recordStandaloneFoodPayment(params: {
   session: FnbStaffSession;
   idempotencyKey: string;
   foodOrderId: string;
-  method: "CASH" | "BANK_TRANSFER" | "OTHER";
+  method: FnbPaymentMethod;
   amountIdr: number;
   reference?: string;
+  edcBankName?: string;
+  edcCardLast4?: string;
   recipientName: string;
 }) {
   await requirePermission(
@@ -1295,11 +1455,24 @@ export async function recordStandaloneFoodPayment(params: {
     params.propertyId,
     "fnb.charge.manage",
   );
+  const edcBankName = params.edcBankName?.trim();
+  if (
+    params.method === "EDC" &&
+    (!edcBankName ||
+      edcBankName.length > edcBankNameMaxLength ||
+      !cardLast4Pattern.test(params.edcCardLast4 ?? "") ||
+      params.reference !== undefined)
+  ) {
+    throw new AppError(
+      "VALIDATION_ERROR",
+      "Isi nama bank dan 4 digit terakhir kartu untuk pembayaran EDC.",
+    );
+  }
   return withIdempotency(
     {
       scope: "fnb.standalone_payment.record",
       key: params.idempotencyKey,
-      requestHash: stableRequestHash(params),
+      requestHash: stableRequestHash({ ...params, edcBankName }),
       ownerUserId: params.session.user.id,
     },
     async (tx) => {
@@ -1362,6 +1535,9 @@ export async function recordStandaloneFoodPayment(params: {
           amountIdr: String(params.amountIdr),
           status: "PAID",
           reference: params.reference,
+          edcBankName: params.method === "EDC" ? edcBankName : undefined,
+          edcCardLast4:
+            params.method === "EDC" ? params.edcCardLast4 : undefined,
           receivedByUserId: params.session.user.id,
           idempotencyKey: params.idempotencyKey,
           createdByUserId: params.session.user.id,

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   ActionDialog,
@@ -17,6 +17,8 @@ import PaginationControls from "./PaginationControls";
 import type { PaginationMeta } from "../../../src/platform/pagination";
 import { toJakartaDateString } from "../../../src/platform/clock";
 import styles from "../staff.module.css";
+import settings from "../settings-workspace.module.css";
+import frontOffice from "../front-office.module.css";
 
 type RoomLine = {
   reservationRoomId: string;
@@ -182,6 +184,9 @@ export function manualBookingDefaults(today: string) {
 }
 
 type Notice = { tone: "success" | "error"; message: string } | null;
+type DeskSection = "booking" | "stay" | "folio" | "payment";
+type BookingSection = Exclude<DeskSection, "booking">;
+type BookingContext = { booking: Booking; room?: RoomLine };
 
 function idempotencyKey(prefix: string) {
   return `${prefix}:${crypto.randomUUID()}`;
@@ -310,23 +315,17 @@ export default function FrontOfficeDesk({
   initialStayAction?: string;
   initialTab?: string;
 }) {
-  const [active, setActive] = useState(
-    ["booking", "payment", "stay", "folio"].includes(initialTab)
+  const [active, setActive] = useState<DeskSection>(
+    initialTab === "payment" || initialTab === "stay" || initialTab === "folio"
       ? initialTab
       : "booking",
   );
+  const [context, setContext] = useState<BookingContext | null>(null);
+  const [showManual, setShowManual] = useState(false);
+  const [bookingRevision, setBookingRevision] = useState(0);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [payments, setPayments] = useState<Payment[]>([]);
-  const [bookingRows, setBookingRows] = useState<Booking[]>([]);
   const [paymentRows, setPaymentRows] = useState<Payment[]>([]);
-  const [bookingPagination, setBookingPagination] = useState<PaginationMeta>({
-    page: 1,
-    pageSize: 20,
-    totalItems: 0,
-    totalPages: 1,
-    from: 0,
-    to: 0,
-  });
   const [paymentPagination, setPaymentPagination] = useState<PaginationMeta>({
     page: 1,
     pageSize: 20,
@@ -352,15 +351,11 @@ export default function FrontOfficeDesk({
       const [
         bookingResponse,
         paymentResponse,
-        bookingHistoryResponse,
         paymentHistoryResponse,
         catalogResponse,
       ] = await Promise.all([
         fetch("/api/staff/bookings?view=operational", { cache: "no-store" }),
         fetch("/api/staff/payments?view=operational", { cache: "no-store" }),
-        fetch("/api/staff/bookings?page=1&pageSize=20", {
-          cache: "no-store",
-        }),
         fetch("/api/staff/payments?page=1&pageSize=20", {
           cache: "no-store",
         }),
@@ -369,7 +364,6 @@ export default function FrontOfficeDesk({
       if (
         !bookingResponse.ok ||
         !paymentResponse.ok ||
-        !bookingHistoryResponse.ok ||
         !paymentHistoryResponse.ok ||
         !catalogResponse.ok
       )
@@ -380,10 +374,6 @@ export default function FrontOfficeDesk({
       const paymentData = (await paymentResponse.json()) as {
         payments?: Payment[];
       };
-      const bookingHistory = (await bookingHistoryResponse.json()) as {
-        bookings?: Booking[];
-        pagination?: PaginationMeta;
-      };
       const paymentHistory = (await paymentHistoryResponse.json()) as {
         payments?: Payment[];
         pagination?: PaginationMeta;
@@ -392,9 +382,6 @@ export default function FrontOfficeDesk({
         Commercial;
       setBookings(bookingData.bookings ?? []);
       setPayments(paymentData.payments ?? []);
-      setBookingRows(bookingHistory.bookings ?? []);
-      if (bookingHistory.pagination)
-        setBookingPagination(bookingHistory.pagination);
       setPaymentRows(paymentHistory.payments ?? []);
       if (paymentHistory.pagination)
         setPaymentPagination(paymentHistory.pagination);
@@ -413,27 +400,10 @@ export default function FrontOfficeDesk({
     }
   }, []);
 
-  const loadBookingPage = useCallback(
-    async (page: number, pageSize: number, search = "", status = "ALL") => {
-      const query = new URLSearchParams({
-        page: String(page),
-        pageSize: String(pageSize),
-        search,
-        status,
-      });
-      const response = await fetch(`/api/staff/bookings?${query}`, {
-        cache: "no-store",
-      });
-      if (!response.ok) throw new Error("Daftar booking gagal dimuat");
-      const data = (await response.json()) as {
-        bookings: Booking[];
-        pagination: PaginationMeta;
-      };
-      setBookingRows(data.bookings);
-      setBookingPagination(data.pagination);
-    },
-    [],
-  );
+  const reloadDesk = useCallback(async () => {
+    setBookingRevision((revision) => revision + 1);
+    await load();
+  }, [load]);
 
   const loadPaymentPage = useCallback(
     async (page: number, pageSize: number, search = "", status = "ALL") => {
@@ -462,90 +432,105 @@ export default function FrontOfficeDesk({
     return () => window.clearTimeout(timer);
   }, [load]);
 
+  const contextBooking = context
+    ? (bookings.find((booking) => booking.id === context.booking.id) ??
+      context.booking)
+    : undefined;
+  const availableBookings = useMemo(
+    () =>
+      contextBooking &&
+      !bookings.some((booking) => booking.id === contextBooking.id)
+        ? [contextBooking, ...bookings]
+        : bookings,
+    [bookings, contextBooking],
+  );
   const stays = useMemo(
     () =>
-      bookings
+      availableBookings
         .filter((booking) => booking.status !== "COMPLETED")
         .flatMap((booking) =>
           booking.rooms
             .filter(isActiveReservationRoom)
             .map((room) => ({ booking, room })),
         ),
-    [bookings],
+    [availableBookings],
   );
+  const operationRegion = useRef<HTMLDivElement>(null);
+  const bookingRegion = useRef<HTMLDivElement>(null);
+
+  function openOperation(
+    section: BookingSection,
+    booking: Booking,
+    room?: RoomLine,
+  ) {
+    setContext({ booking, room });
+    setActive(section);
+    setNotice(null);
+    window.requestAnimationFrame(() => {
+      const operation = operationRegion.current;
+      const target =
+        section === "stay" && room
+          ? operation?.querySelector<HTMLElement>(
+              room.roomUnitId ? "#stay-transition" : "#stay-allocation",
+            )
+          : operation;
+      (target ?? operation)?.focus();
+    });
+  }
 
   return (
-    <>
-      <header className={styles.pageHeader}>
+    <div
+      className={`${settings.workspace} ${frontOffice.desk}`}
+      data-front-office=""
+    >
+      <header className={frontOffice.header}>
         <div>
-          <span className={styles.pageEyebrow}>Front Office workspace</span>
-          <h1>Front Office</h1>
-          <p>
-            Booking, pembayaran, masa inap, kamar, dan tagihan dalam satu meja
-            kerja.
-          </p>
+          <p className={frontOffice.eyebrow}>Front Office</p>
+          <h1>Daftar Booking</h1>
         </div>
-        <button
-          className={styles.refreshButton}
-          disabled={loading}
-          onClick={load}
-        >
-          {loading ? "Memuat…" : "Perbarui data"}
-        </button>
+        <div className={frontOffice.actions}>
+          <button
+            className={settings.secondary}
+            disabled={loading}
+            onClick={reloadDesk}
+            type="button"
+          >
+            {loading ? "Memuat…" : "Perbarui data"}
+          </button>
+          <button
+            aria-expanded={active === "booking" && showManual}
+            className={settings.primary}
+            onClick={() => {
+              setActive("booking");
+              setShowManual(active === "booking" ? !showManual : true);
+            }}
+            type="button"
+          >
+            {active === "booking" && showManual
+              ? "Tutup booking baru"
+              : "+ Booking baru"}
+          </button>
+        </div>
       </header>
-      <div className={styles.metricGrid}>
-        <article className={styles.metricCard}>
-          <span>Booking aktif</span>
-          <strong>
-            {
-              bookings.filter(
-                (item) =>
-                  !["CANCELLED", "EXPIRED", "COMPLETED"].includes(item.status),
-              ).length
-            }
-          </strong>
-          <small>Online dan manual</small>
-        </article>
-        <article className={styles.metricCard}>
-          <span>Verifikasi pembayaran</span>
-          <strong>
-            {
-              payments.filter((item) => item.status === "PENDING_VERIFICATION")
-                .length
-            }
-          </strong>
-          <small>Menunggu keputusan Front Office</small>
-        </article>
-        <article className={styles.metricCard}>
-          <span>In house</span>
-          <strong>
-            {
-              stays.filter(({ room }) =>
-                ["IN_HOUSE", "DUE_OUT"].includes(room.stayStatus ?? ""),
-              ).length
-            }
-          </strong>
-          <small>Kamar sedang dihuni</small>
-        </article>
-        <article className={`${styles.metricCard} ${styles.attentionCard}`}>
-          <span>Belum dialokasikan</span>
-          <strong>{stays.filter(({ room }) => !room.roomUnitId).length}</strong>
-          <small>Periksa sebelum kedatangan</small>
-        </article>
-      </div>
-      <nav aria-label="Bagian Front Office" className={styles.workspaceTabs}>
-        {[
-          ["booking", "Booking"],
-          ["payment", "Pembayaran"],
-          ["stay", "Check-in & kamar"],
-          ["folio", "Tagihan & dokumen"],
-        ].map(([key, label]) => (
+      <nav
+        aria-label="Bagian Front Office"
+        className={`${settings.tabs} ${frontOffice.workspaceTabs}`}
+      >
+        {(
+          [
+            ["booking", "Daftar Booking"],
+            ["stay", "Check-in & Kamar"],
+            ["folio", "Tagihan & Dokumen"],
+            ["payment", "Pembayaran"],
+          ] as const
+        ).map(([key, label]) => (
           <button
             aria-current={active === key ? "page" : undefined}
-            className={active === key ? styles.workspaceTabActive : ""}
+            className={frontOffice.workspaceTab}
             key={key}
             onClick={() => {
               setActive(key);
+              setContext(null);
               setNotice(null);
             }}
             type="button"
@@ -555,69 +540,115 @@ export default function FrontOfficeDesk({
         ))}
       </nav>
       <StaffNotice notice={notice} onDismiss={() => setNotice(null)} />
-      {active === "booking" ? (
-        <BookingPanel
-          bookingRows={bookingRows}
-          bookingPagination={bookingPagination}
-          commercial={commercial}
-          loadBookingPage={loadBookingPage}
-          onChanged={load}
+      <div hidden={active !== "booking"} ref={bookingRegion} tabIndex={-1}>
+        {showManual ? (
+          <div className={frontOffice.manualBooking}>
+            <BookingPanel
+              commercial={commercial}
+              onChanged={async () => {
+                await reloadDesk();
+                setShowManual(false);
+                bookingRegion.current?.focus();
+              }}
+              roomMaster={roomMaster}
+              setNotice={setNotice}
+            />
+          </div>
+        ) : null}
+        <BookingTable
+          active={active === "booking"}
+          revision={bookingRevision}
+          onChanged={reloadDesk}
+          onOpenOperation={openOperation}
+          paymentInstructions={commercial.paymentInstructions}
           roomMaster={roomMaster}
           setNotice={setNotice}
         />
+      </div>
+      {active !== "booking" ? (
+        <div
+          className={frontOffice.operations}
+          ref={operationRegion}
+          tabIndex={-1}
+        >
+          {contextBooking ? (
+            <div className={frontOffice.contextBar}>
+              <button
+                className={settings.secondary}
+                onClick={() => {
+                  setActive("booking");
+                  setNotice(null);
+                  window.requestAnimationFrame(() =>
+                    bookingRegion.current?.focus(),
+                  );
+                }}
+                type="button"
+              >
+                Kembali ke detail booking
+              </button>
+              <strong>
+                {contextBooking.bookingCode} · {contextBooking.bookerName}
+              </strong>
+            </div>
+          ) : null}
+          {active === "payment" ? (
+            <PaymentPanel
+              key={contextBooking?.id ?? "payment"}
+              bookings={availableBookings}
+              initialBooking={contextBooking}
+              paymentInstructions={commercial.paymentInstructions ?? []}
+              loadPaymentPage={loadPaymentPage}
+              onChanged={reloadDesk}
+              paymentPagination={paymentPagination}
+              paymentRows={paymentRows}
+              payments={payments}
+              setNotice={setNotice}
+            />
+          ) : null}
+          {active === "stay" ? (
+            <StayPanel
+              key={context?.room?.reservationRoomId ?? initialReservationRoomId}
+              initialReservationRoomId={
+                context?.room?.reservationRoomId ?? initialReservationRoomId
+              }
+              initialStayAction={
+                context?.room
+                  ? ["IN_HOUSE", "DUE_OUT"].includes(
+                      context.room.stayStatus ?? "",
+                    )
+                    ? "CHECK_OUT"
+                    : "CHECK_IN"
+                  : initialStayAction
+              }
+              onChanged={reloadDesk}
+              onOpenPayment={(booking) => openOperation("payment", booking)}
+              roomMaster={roomMaster}
+              setNotice={setNotice}
+              stays={stays}
+            />
+          ) : null}
+          {active === "folio" ? (
+            <FolioPanel
+              key={contextBooking?.id ?? "folio"}
+              bookings={availableBookings}
+              initialBooking={contextBooking}
+              onChanged={reloadDesk}
+              setNotice={setNotice}
+            />
+          ) : null}
+        </div>
       ) : null}
-      {active === "payment" ? (
-        <PaymentPanel
-          bookings={bookings}
-          paymentInstructions={commercial.paymentInstructions ?? []}
-          loadPaymentPage={loadPaymentPage}
-          onChanged={load}
-          paymentPagination={paymentPagination}
-          paymentRows={paymentRows}
-          payments={payments}
-          setNotice={setNotice}
-        />
-      ) : null}
-      {active === "stay" ? (
-        <StayPanel
-          initialReservationRoomId={initialReservationRoomId}
-          initialStayAction={initialStayAction}
-          onChanged={load}
-          onOpenPayment={() => setActive("payment")}
-          roomMaster={roomMaster}
-          setNotice={setNotice}
-          stays={stays}
-        />
-      ) : null}
-      {active === "folio" ? (
-        <FolioPanel
-          bookings={bookings}
-          onChanged={load}
-          setNotice={setNotice}
-        />
-      ) : null}
-    </>
+    </div>
   );
 }
 
 function BookingPanel({
-  bookingRows,
-  bookingPagination,
   commercial,
-  loadBookingPage,
   onChanged,
   roomMaster,
   setNotice,
 }: {
-  bookingRows: Booking[];
-  bookingPagination: PaginationMeta;
   commercial: Commercial;
-  loadBookingPage: (
-    page: number,
-    pageSize: number,
-    search?: string,
-    status?: string,
-  ) => Promise<void>;
   onChanged: () => Promise<void>;
   roomMaster: RoomMaster;
   setNotice: (notice: Notice) => void;
@@ -1005,212 +1036,516 @@ function BookingPanel({
           </div>
         )}
       </section>
-      <BookingTable
-        bookings={bookingRows}
-        loadPage={loadBookingPage}
-        pagination={bookingPagination}
-        setNotice={setNotice}
-        onChanged={onChanged}
-      />
     </div>
   );
 }
 
-function BookingTable({
-  bookings,
-  loadPage,
-  pagination,
-  setNotice,
-  onChanged,
-}: {
-  bookings: Booking[];
-  loadPage: (
-    page: number,
-    pageSize: number,
-    search?: string,
-    status?: string,
-  ) => Promise<void>;
-  pagination: PaginationMeta;
-  setNotice: (notice: Notice) => void;
-  onChanged: () => Promise<void>;
-}) {
-  const [cancellingId, setCancellingId] = useState<string | null>(null);
-  const [cancelReason, setCancelReason] = useState("");
-  const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("ALL");
-  const refresh = useCallback(
-    async (page: number, pageSize: number, showError = true) => {
-      try {
-        await loadPage(page, pageSize, search.trim(), status);
-      } catch (error) {
-        if (!showError) return;
-        setNotice({
-          tone: "error",
-          message:
-            error instanceof Error
-              ? error.message
-              : "Daftar booking gagal dimuat.",
-        });
-      }
-    },
-    [loadPage, search, setNotice, status],
+const emptyPagination: PaginationMeta = {
+  page: 1,
+  pageSize: 20,
+  totalItems: 0,
+  totalPages: 1,
+  from: 0,
+  to: 0,
+};
+
+const bookingStatuses = [
+  "ON_HOLD",
+  "CONFIRMED",
+  "CANCELLED",
+  "EXPIRED",
+  "COMPLETED",
+  "NO_SHOW",
+];
+
+const bookingDate = new Intl.DateTimeFormat("id-ID", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
+function stayDates(checkIn: string, checkOut: string) {
+  return bookingDate.formatRange(
+    new Date(checkIn + "T00:00:00Z"),
+    new Date(checkOut + "T00:00:00Z"),
   );
+}
+
+function balanceSummary(booking: Booking) {
+  if (!booking.folioId) return "Tagihan belum tersedia";
+  const balance = Number(booking.folioBalanceIdr);
+  if (balance < -0.5) return `Kelebihan ${formatIdr(-balance)}`;
+  if (balance < 0.5) return "Lunas";
+  return `Sisa ${formatIdr(balance)}`;
+}
+
+const paymentMethods = [
+  { value: "BANK_TRANSFER", label: "Transfer bank" },
+  { value: "CASH", label: "Tunai" },
+  { value: "PAY_AT_CHECKIN", label: "Bayar saat check-in" },
+  { value: "PAY_AT_CHECKOUT", label: "Bayar saat checkout" },
+  { value: "OTHER", label: "Lainnya" },
+];
+
+const paymentStatusLabels: Record<string, string> = {
+  PENDING_VERIFICATION: "Menunggu verifikasi",
+  VERIFIED: "Terverifikasi",
+  REJECTED: "Ditolak",
+  VOIDED: "Dibatalkan",
+};
+
+function BookingTable({
+  active,
+  revision,
+  onChanged,
+  onOpenOperation,
+  paymentInstructions,
+  roomMaster,
+  setNotice,
+}: {
+  active: boolean;
+  revision: number;
+  onChanged: () => Promise<void>;
+  onOpenOperation: (
+    section: BookingSection,
+    booking: Booking,
+    room?: RoomLine,
+  ) => void;
+  paymentInstructions: Commercial["paymentInstructions"];
+  roomMaster: RoomMaster;
+  setNotice: (notice: Notice) => void;
+}) {
+  const [query, setQuery] = useState({
+    page: 1,
+    pageSize: 20,
+    search: "",
+    status: "ALL",
+    today: false,
+  });
+  const [result, setResult] = useState<{
+    query: typeof query;
+    rows: Booking[];
+    pagination: PaginationMeta;
+    error?: boolean;
+  }>();
+  const [search, setSearch] = useState("");
+  const [selectedId, setSelectedId] = useState("");
+  const [section, setSection] = useState<BookingSection>("stay");
+  const [cancellingId, setCancellingId] = useState("");
+  const [cancelReason, setCancelReason] = useState("");
+  const cancelling = useRef(false);
+  const detail = useRef<HTMLElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
+  const detailButtons = useRef(new Map<string, HTMLButtonElement>());
+  const pending = result?.query !== query;
+  const bookings = pending ? [] : result.rows;
+  const pagination = pending ? emptyPagination : result.pagination;
+  const selected = bookings.find((booking) => booking.id === selectedId);
 
   useEffect(() => {
-    const refreshVisiblePage = () => {
-      if (document.visibilityState !== "visible" || cancellingId) return;
-      void refresh(pagination.page, pagination.pageSize, false);
-    };
-    const interval = window.setInterval(refreshVisiblePage, 30_000);
-    document.addEventListener("visibilitychange", refreshVisiblePage);
+    if (!active) return;
+    let request: AbortController | undefined;
+    async function refresh() {
+      request?.abort();
+      const controller = new AbortController();
+      request = controller;
+      const params = new URLSearchParams({
+        page: String(query.page),
+        pageSize: String(query.pageSize),
+        search: query.search,
+        status: query.status,
+      });
+      if (query.today) params.set("arrival", "today");
+      try {
+        const response = await fetch(`/api/staff/bookings?${params}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error("Daftar booking gagal dimuat.");
+        const data = (await response.json()) as {
+          bookings: Booking[];
+          pagination: PaginationMeta;
+        };
+        if (controller.signal.aborted) return;
+        if (query.page > data.pagination.totalPages) {
+          setQuery((current) =>
+            current === query
+              ? { ...current, page: data.pagination.totalPages }
+              : current,
+          );
+          return;
+        }
+        setResult({ query, rows: data.bookings, pagination: data.pagination });
+      } catch {
+        if (controller.signal.aborted) return;
+        setResult((current) =>
+          current?.query === query
+            ? { ...current, error: true }
+            : { query, rows: [], pagination: emptyPagination, error: true },
+        );
+      }
+    }
+    function refreshVisible() {
+      if (document.visibilityState === "visible" && !cancellingId)
+        void refresh();
+    }
+    void refresh();
+    const interval = window.setInterval(refreshVisible, 30_000);
+    document.addEventListener("visibilitychange", refreshVisible);
     return () => {
+      request?.abort();
       window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", refreshVisiblePage);
+      document.removeEventListener("visibilitychange", refreshVisible);
     };
-  }, [cancellingId, pagination.page, pagination.pageSize, refresh]);
+  }, [active, cancellingId, query, revision]);
+
+  function updateQuery(patch: Partial<typeof query>) {
+    setSelectedId("");
+    setQuery((current) => ({ ...current, page: 1, ...patch }));
+  }
+
+  function closeDetails() {
+    setSelectedId("");
+    (detailButtons.current.get(selectedId) ?? searchField.current)?.focus();
+  }
+
   async function cancel() {
-    if (!cancellingId || cancelReason.trim().length < 3) return;
+    if (!cancellingId || cancelling.current || cancelReason.trim().length < 3)
+      return;
+    cancelling.current = true;
     try {
       await mutate("/api/staff/bookings", {
         action: "CANCEL",
         reservationId: cancellingId,
         reason: cancelReason.trim(),
       });
-      setCancellingId(null);
+      setCancellingId("");
       setCancelReason("");
       setNotice({
         tone: "success",
         message: "Booking dibatalkan dan alasan tersimpan di audit.",
       });
       await onChanged();
+      detail.current?.focus();
     } catch (error) {
       setNotice({
         tone: "error",
         message: error instanceof Error ? error.message : "Pembatalan gagal.",
       });
+    } finally {
+      cancelling.current = false;
     }
   }
+
   return (
-    <section className={`${styles.panel} ${styles.actionGridWide}`}>
-      <div className={styles.panelHeader}>
-        <h2>Daftar booking</h2>
-        <span className={styles.countPill}>{pagination.totalItems}</span>
-      </div>
-      <form
-        className={styles.historyFilters}
-        onSubmit={(event) => {
-          event.preventDefault();
-          void refresh(1, pagination.pageSize);
-        }}
-      >
-        <input
-          aria-label="Cari booking"
-          onChange={(event) => setSearch(event.target.value)}
-          placeholder="Cari kode, nama, atau email tamu"
-          type="search"
-          value={search}
-        />
-        <KookaSelect
-          ariaLabel="Filter status booking"
-          onChange={setStatus}
-          options={[
-            { value: "ALL", label: "Semua status" },
-            { value: "ON_HOLD", label: "Menunggu pembayaran" },
-            { value: "CONFIRMED", label: "Terkonfirmasi" },
-            { value: "CANCELLED", label: "Dibatalkan" },
-            { value: "EXPIRED", label: "Kedaluwarsa" },
-            { value: "COMPLETED", label: "Selesai" },
-          ]}
-          value={status}
-        />
-        <button className={styles.secondaryButton} type="submit">
-          Terapkan
-        </button>
-      </form>
-      <div className={styles.tableWrap}>
-        <table className={styles.workTable}>
-          <thead>
-            <tr>
-              <th>Kode / tamu</th>
-              <th>Tanggal & kamar</th>
-              <th>Pembayaran</th>
-              <th>Status</th>
-              <th>Aksi</th>
-            </tr>
-          </thead>
-          <tbody>
-            {bookings.map((booking) => (
-              <tr key={booking.id}>
-                <td>
-                  <strong>{booking.bookingCode}</strong>
-                  <br />
-                  <small>
-                    {booking.bookerName} · {booking.bookerEmail}
-                  </small>
-                </td>
-                <td>
-                  {booking.rooms
-                    .map((room) => `${room.checkInDate} → ${room.checkoutDate}`)
-                    .join(", ")}
-                  <br />
-                  <small>{booking.rooms.length} kamar</small>
-                </td>
-                <td>
-                  {formatIdr(booking.folioChargeTotalIdr)}
-                  <br />
-                  <small>{bookingPaymentDescription(booking)}</small>
-                </td>
-                <td>
-                  <span
-                    className={`${styles.statusPill} ${
-                      booking.status === "EXPIRED"
-                        ? styles.statusPillExpired
-                        : ""
-                    }`}
-                  >
-                    {bookingStatusLabel(booking.status)}
-                  </span>
-                  {booking.status === "EXPIRED" ? (
-                    <small className={styles.statusDetail}>
-                      Batas pembayaran berakhir
+    <div
+      className={frontOffice.bookingLayout}
+      data-detail-open={Boolean(selected)}
+    >
+      <section className={frontOffice.list} aria-label="Daftar Booking">
+        <form
+          className={frontOffice.filters}
+          onSubmit={(event) => {
+            event.preventDefault();
+            updateQuery({ search: search.trim() });
+          }}
+        >
+          <label>
+            Cari booking
+            <span className={frontOffice.search}>
+              <input
+                ref={searchField}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Kode, nama, atau email"
+                type="search"
+                value={search}
+              />
+              <button className={settings.secondary} type="submit">
+                Cari
+              </button>
+            </span>
+          </label>
+          <label>
+            Status booking
+            <select
+              onChange={(event) =>
+                updateQuery({
+                  status: event.target.value,
+                  search: search.trim(),
+                })
+              }
+              value={query.status}
+            >
+              <option value="ALL">Semua status</option>
+              {bookingStatuses.map((status) => (
+                <option key={status} value={status}>
+                  {bookingStatusLabel(status)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            aria-pressed={query.today}
+            className={`${settings.secondary} ${frontOffice.arrivals}`}
+            onClick={() =>
+              updateQuery({ today: !query.today, search: search.trim() })
+            }
+            type="button"
+          >
+            Check-in hari ini
+          </button>
+        </form>
+        <p className={frontOffice.listCount} role="status">
+          {pending
+            ? "Memuat booking…"
+            : result.error
+              ? "Daftar booking gagal diperbarui."
+              : `${pagination.totalItems} booking`}
+        </p>
+        {!pending && result.error && !bookings.length ? (
+          <div className={frontOffice.empty}>
+            <button
+              className={settings.secondary}
+              onClick={() => updateQuery({ page: query.page })}
+              type="button"
+            >
+              Coba lagi
+            </button>
+          </div>
+        ) : null}
+        {!pending && !result.error && !bookings.length ? (
+          <div className={frontOffice.empty}>
+            <strong>Booking tidak ditemukan</strong>
+            {query.search || query.today || query.status !== "ALL" ? (
+              <button
+                className={settings.secondary}
+                onClick={() => {
+                  setSearch("");
+                  updateQuery({ search: "", today: false, status: "ALL" });
+                }}
+                type="button"
+              >
+                Bersihkan filter
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {bookings.length ? (
+          <div
+            className={frontOffice.table}
+            role="table"
+            aria-label="Reservasi"
+          >
+            <div className={frontOffice.columns} role="row">
+              <span role="columnheader">Booking / Tamu</span>
+              <span role="columnheader">Menginap</span>
+              <span role="columnheader">Pembayaran</span>
+              <span role="columnheader">Status booking</span>
+              <span role="columnheader" aria-label="Aksi" />
+            </div>
+            {bookings.map((booking) => {
+              const activeRooms = booking.rooms.filter(isActiveReservationRoom);
+              const displayRooms = activeRooms.length
+                ? activeRooms
+                : booking.rooms;
+              const periods = Array.from(
+                new Set(
+                  displayRooms.map((room) =>
+                    stayDates(room.checkInDate, room.checkoutDate),
+                  ),
+                ),
+              );
+              return (
+                <div
+                  className={frontOffice.record}
+                  data-selected={selected?.id === booking.id}
+                  key={booking.id}
+                  role="row"
+                >
+                  <div className={frontOffice.guest} role="cell">
+                    <strong>{booking.bookerName}</strong>
+                    <small>{booking.bookingCode}</small>
+                  </div>
+                  <div className={frontOffice.stay} role="cell">
+                    <small className={frontOffice.mobileLabel}>Menginap</small>
+                    <strong>{periods[0] ?? "—"}</strong>
+                    <small>
+                      {displayRooms.length} kamar
+                      {periods.length > 1 ? " · Tanggal berbeda" : ""}
                     </small>
-                  ) : null}
-                </td>
-                <td>
-                  {!["CANCELLED", "COMPLETED", "EXPIRED"].includes(
-                    booking.status,
-                  ) ? (
+                  </div>
+                  <div className={frontOffice.payment} role="cell">
+                    <small className={frontOffice.mobileLabel}>
+                      Pembayaran
+                    </small>
+                    <strong
+                      data-outstanding={Number(booking.folioBalanceIdr) > 0.5}
+                    >
+                      {balanceSummary(booking)}
+                    </strong>
+                    {booking.folioId ? (
+                      <small>
+                        Total {formatIdr(booking.folioChargeTotalIdr)}
+                      </small>
+                    ) : null}
+                  </div>
+                  <div className={frontOffice.status} role="cell">
+                    <span
+                      className={frontOffice.badge}
+                      data-status={booking.status}
+                    >
+                      {bookingStatusLabel(booking.status)}
+                    </span>
+                  </div>
+                  <div className={frontOffice.rowAction} role="cell">
                     <button
-                      className={styles.textButton}
+                      aria-expanded={selected?.id === booking.id}
+                      aria-label={`Lihat detail ${booking.bookingCode} · ${booking.bookerName}`}
+                      className={settings.secondary}
                       onClick={() => {
-                        setCancelReason("");
-                        setCancellingId(booking.id);
+                        setSelectedId(booking.id);
+                        setSection("stay");
+                        window.requestAnimationFrame(() =>
+                          detail.current?.focus(),
+                        );
+                      }}
+                      ref={(button) => {
+                        if (button)
+                          detailButtons.current.set(booking.id, button);
+                        else detailButtons.current.delete(booking.id);
                       }}
                       type="button"
                     >
-                      Batalkan
+                      Lihat detail
                     </button>
-                  ) : (
-                    "—"
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <PaginationControls
-        onPageChange={(page) => void refresh(page, pagination.pageSize)}
-        onPageSizeChange={(pageSize) => void refresh(1, pageSize)}
-        pageSizes={[20, 50, 100]}
-        pagination={pagination}
-      />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+        <PaginationControls
+          onPageChange={(page) => updateQuery({ page })}
+          onPageSizeChange={(pageSize) => updateQuery({ pageSize })}
+          pageSizes={[20, 50, 100]}
+          pagination={pagination}
+        />
+      </section>
+      {selected ? (
+        <aside
+          aria-labelledby="booking-detail-heading"
+          className={frontOffice.inspector}
+          onKeyDown={(event) => {
+            if (
+              event.key === "Escape" &&
+              !event.defaultPrevented &&
+              !cancellingId
+            )
+              closeDetails();
+          }}
+          ref={detail}
+          tabIndex={-1}
+        >
+          <div className={frontOffice.inspectorHeader}>
+            <div>
+              <h2 id="booking-detail-heading">Detail booking</h2>
+              <span>{selected.bookingCode}</span>
+            </div>
+            <button
+              aria-label="Tutup detail"
+              className={settings.secondary}
+              onClick={closeDetails}
+              type="button"
+            >
+              ×
+            </button>
+          </div>
+          <div className={frontOffice.inspectorBody}>
+            <div className={frontOffice.identity}>
+              <strong>{selected.bookerName}</strong>
+              <span>{selected.bookerEmail}</span>
+              <span className={frontOffice.badge} data-status={selected.status}>
+                {bookingStatusLabel(selected.status)}
+              </span>
+            </div>
+            <div
+              aria-label="Bagian detail booking"
+              className={frontOffice.detailTabs}
+              role="group"
+            >
+              {(
+                [
+                  ["stay", "Check-in & Kamar"],
+                  ["folio", "Tagihan"],
+                  ["payment", "Pembayaran"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  aria-controls="booking-detail-panel"
+                  aria-pressed={key === section}
+                  className={settings.secondary}
+                  key={key}
+                  onClick={() => setSection(key)}
+                  type="button"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className={frontOffice.detailPanel} id="booking-detail-panel">
+              {section === "stay" ? (
+                <BookingRooms
+                  booking={selected}
+                  roomMaster={roomMaster}
+                  onOpen={onOpenOperation}
+                />
+              ) : null}
+              {section === "folio" ? (
+                <BookingBill
+                  booking={selected}
+                  key={selected.id}
+                  onOpen={onOpenOperation}
+                  onPayment={() => setSection("payment")}
+                  revision={revision}
+                />
+              ) : null}
+              {section === "payment" ? (
+                <BookingPayments
+                  booking={selected}
+                  key={selected.id}
+                  onChanged={onChanged}
+                  paymentInstructions={paymentInstructions}
+                  revision={revision}
+                  setNotice={setNotice}
+                />
+              ) : null}
+            </div>
+            {!["CANCELLED", "COMPLETED", "EXPIRED"].includes(
+              selected.status,
+            ) ? (
+              <div className={frontOffice.detailFooter}>
+                <button
+                  className={settings.quiet}
+                  onClick={() => {
+                    setCancelReason("");
+                    setCancellingId(selected.id);
+                  }}
+                  type="button"
+                >
+                  Batalkan booking
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </aside>
+      ) : null}
       <ReasonDialog
         confirmLabel="Batalkan booking"
         description="Pembatalan akan mengubah status reservasi dan dicatat pada audit log. Nominal refund tetap diproses manual sesuai kebijakan."
         label="Alasan pembatalan"
         onCancel={() => {
-          setCancellingId(null);
+          setCancellingId("");
           setCancelReason("");
         }}
         onChange={setCancelReason}
@@ -1219,12 +1554,475 @@ function BookingTable({
         title="Batalkan booking?"
         value={cancelReason}
       />
-    </section>
+    </div>
+  );
+}
+
+function BookingRooms({
+  booking,
+  roomMaster,
+  onOpen,
+}: {
+  booking: Booking;
+  roomMaster: RoomMaster;
+  onOpen: (section: BookingSection, booking: Booking, room?: RoomLine) => void;
+}) {
+  return (
+    <div className={frontOffice.detailStack}>
+      <h3>Kamar dalam booking</h3>
+      {booking.rooms.length ? (
+        booking.rooms.map((room) => {
+          const type = roomMaster.roomTypes.find(
+            (item) => item.roomTypeId === room.roomTypeId,
+          );
+          const canManage =
+            isActiveReservationRoom(room) &&
+            !["CANCELLED", "COMPLETED", "EXPIRED"].includes(booking.status);
+          return (
+            <div className={frontOffice.room} key={room.reservationRoomId}>
+              <strong>{type?.nameId ?? type?.code ?? "Kamar"}</strong>
+              <span>{stayDates(room.checkInDate, room.checkoutDate)}</span>
+              <span>
+                {room.roomNumber
+                  ? `Kamar ${room.roomNumber}`
+                  : "Nomor kamar belum dialokasikan"}
+              </span>
+              {room.stayStatus ? (
+                <span>Status inap · {human(room.stayStatus)}</span>
+              ) : null}
+              {canManage ? (
+                <button
+                  className={settings.secondary}
+                  onClick={() => onOpen("stay", booking, room)}
+                  type="button"
+                >
+                  {room.roomNumber ? "Kelola masa inap" : "Alokasikan kamar"}
+                </button>
+              ) : null}
+            </div>
+          );
+        })
+      ) : (
+        <p>Belum ada kamar di booking ini.</p>
+      )}
+    </div>
+  );
+}
+
+type FolioEntry = {
+  id: string;
+  category: string;
+  description: string;
+  entryType: string;
+  totalAmountIdr: string;
+};
+
+function useBookingDetail<T>(url: string | null, revision: number) {
+  const [result, setResult] = useState<{
+    url: string;
+    revision: number;
+    data?: T;
+    error?: boolean;
+  }>();
+  useEffect(() => {
+    if (!url) return;
+    const controller = new AbortController();
+    void fetch(url, { cache: "no-store", signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Data booking gagal dimuat.");
+        const data = (await response.json()) as T;
+        if (!controller.signal.aborted) setResult({ url, revision, data });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setResult({ url, revision, error: true });
+      });
+    return () => controller.abort();
+  }, [url, revision]);
+  return result?.url === url && result.revision === revision
+    ? result
+    : undefined;
+}
+
+function BookingBill({
+  booking,
+  onOpen,
+  onPayment,
+  revision,
+}: {
+  booking: Booking;
+  onOpen: (section: BookingSection, booking: Booking) => void;
+  onPayment: () => void;
+  revision: number;
+}) {
+  const result = useBookingDetail<{
+    entries: FolioEntry[];
+    balanceIdr: number;
+  }>(
+    booking.folioId
+      ? `/api/staff/folios?folioId=${encodeURIComponent(booking.folioId)}`
+      : null,
+    revision,
+  );
+  if (!booking.folioId) return <p>Tagihan booking belum tersedia.</p>;
+  const charges = result?.data?.entries.filter(
+    (entry) =>
+      !["PAYMENT", "PAYMENT_REVERSAL", "REFUND"].includes(entry.category),
+  );
+  const balance = Number(result?.data?.balanceIdr ?? booking.folioBalanceIdr);
+
+  return (
+    <div className={frontOffice.detailStack}>
+      <h3>Rincian tagihan</h3>
+      {result?.error ? (
+        <p role="status">
+          Rincian tagihan gagal dimuat. Gunakan Perbarui data untuk mencoba
+          lagi.
+        </p>
+      ) : null}
+      {!result ? <p role="status">Memuat rincian tagihan…</p> : null}
+      {charges?.length === 0 ? <p>Belum ada biaya tercatat.</p> : null}
+      {charges?.length ? (
+        <dl className={frontOffice.amounts}>
+          {charges.map((charge) => (
+            <div key={charge.id}>
+              <dt>{charge.description}</dt>
+              <dd>
+                {formatIdr(
+                  Number(charge.totalAmountIdr) *
+                    (charge.entryType === "DEBIT" ? 1 : -1),
+                )}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+      <dl className={frontOffice.amounts}>
+        <div>
+          <dt>Total tagihan</dt>
+          <dd>{formatIdr(booking.folioChargeTotalIdr)}</dd>
+        </div>
+        <div>
+          <dt>Pembayaran terverifikasi</dt>
+          <dd>{formatIdr(booking.verifiedPaymentIdr)}</dd>
+        </div>
+        <div>
+          <dt>{balance < 0 ? "Kelebihan bayar" : "Sisa pembayaran"}</dt>
+          <dd>{formatIdr(Math.abs(balance))}</dd>
+        </div>
+      </dl>
+      <div className={frontOffice.actions}>
+        {balance > 0 && !["CANCELLED", "EXPIRED"].includes(booking.status) ? (
+          <button
+            className={settings.primary}
+            onClick={onPayment}
+            type="button"
+          >
+            Buka pembayaran
+          </button>
+        ) : null}
+        <button
+          className={settings.secondary}
+          onClick={() => onOpen("folio", booking)}
+          type="button"
+        >
+          Kelola dokumen
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function BookingPayments({
+  booking,
+  onChanged,
+  paymentInstructions,
+  revision,
+  setNotice,
+}: {
+  booking: Booking;
+  onChanged: () => Promise<void>;
+  paymentInstructions: Commercial["paymentInstructions"];
+  revision: number;
+  setNotice: (notice: Notice) => void;
+}) {
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const result = useBookingDetail<{
+    payments: Payment[];
+    pagination: PaginationMeta;
+  }>(
+    booking.folioId
+      ? `/api/staff/payments?folioId=${encodeURIComponent(booking.folioId)}&page=${page}&pageSize=${pageSize}`
+      : null,
+    revision,
+  );
+  if (!booking.folioId) return <p>Tagihan booking belum tersedia.</p>;
+  return (
+    <div className={frontOffice.detailStack}>
+      <strong>{balanceSummary(booking)}</strong>
+      {!["CANCELLED", "EXPIRED"].includes(booking.status) ? (
+        <PaymentRecordForm
+          booking={booking}
+          onChanged={onChanged}
+          paymentInstructions={paymentInstructions}
+          setNotice={setNotice}
+        />
+      ) : null}
+      <h3>Riwayat pembayaran</h3>
+      {!result ? (
+        <p role="status">Memuat pembayaran…</p>
+      ) : result.error ? (
+        <p role="status">
+          Riwayat pembayaran gagal dimuat. Gunakan Perbarui data untuk mencoba
+          lagi.
+        </p>
+      ) : result.data?.payments.length ? (
+        <>
+          <dl className={frontOffice.amounts}>
+            {result.data.payments.map((payment) => (
+              <div key={payment.id}>
+                <dt>
+                  {payment.paymentCode}
+                  <small>
+                    {paymentMethods.find(
+                      (method) => method.value === payment.method,
+                    )?.label ?? human(payment.method)}
+                    {" · "}
+                    {paymentStatusLabels[payment.status] ??
+                      human(payment.status)}
+                  </small>
+                </dt>
+                <dd>{formatIdr(payment.amountIdr)}</dd>
+              </div>
+            ))}
+          </dl>
+          <PaginationControls
+            onPageChange={setPage}
+            onPageSizeChange={(size) => {
+              setPage(1);
+              setPageSize(size);
+            }}
+            pageSizes={[20, 50, 100]}
+            pagination={result.data.pagination}
+          />
+        </>
+      ) : (
+        <p>Belum ada pembayaran tercatat.</p>
+      )}
+    </div>
+  );
+}
+
+function PaymentRecordForm({
+  booking,
+  initialBooking,
+  bookings = [],
+  paymentInstructions,
+  onChanged,
+  setNotice,
+}: {
+  booking?: Booking;
+  initialBooking?: Booking;
+  bookings?: Booking[];
+  paymentInstructions: Commercial["paymentInstructions"];
+  onChanged: () => Promise<void>;
+  setNotice: (notice: Notice) => void;
+}) {
+  const [reservationId, setReservationId] = useState(initialBooking?.id ?? "");
+  const initialBalance = Number(
+    (booking ?? initialBooking)?.folioBalanceIdr ?? 0,
+  );
+  const [amount, setAmount] = useState(
+    initialBalance > 0 ? String(Math.round(initialBalance)) : "",
+  );
+  const [method, setMethod] = useState("BANK_TRANSFER");
+  const [paymentInstructionVersionId, setPaymentInstructionVersionId] =
+    useState("");
+  const [reference, setReference] = useState("");
+  const [notes, setNotes] = useState("");
+  const pending = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [localNotice, setLocalNotice] = useState<Notice>(null);
+  const notify = booking ? setLocalNotice : setNotice;
+  async function record(event: React.FormEvent) {
+    event.preventDefault();
+    const target = booking?.id ?? reservationId;
+    if (pending.current) return;
+    if (
+      !target ||
+      !Number.isSafeInteger(Number(amount)) ||
+      Number(amount) < 1
+    ) {
+      notify({
+        tone: "error",
+        message: booking
+          ? "Isi nominal pembayaran yang valid."
+          : "Pilih booking dan isi nominal pembayaran yang valid.",
+      });
+      return;
+    }
+    if (method === "BANK_TRANSFER" && !paymentInstructionVersionId) {
+      notify({
+        tone: "error",
+        message: "Pilih rekening KOOKA yang menerima transfer.",
+      });
+      return;
+    }
+    pending.current = true;
+    setBusy(true);
+    try {
+      await mutate("/api/staff/payments", {
+        action: "RECORD_FOR_REVIEW",
+        reservationId: target,
+        amountIdr: Number(amount),
+        method,
+        paymentInstructionVersionId:
+          method === "BANK_TRANSFER" ? paymentInstructionVersionId : null,
+        receivedAt: new Date().toISOString(),
+        reference: reference || null,
+        notes: notes || null,
+      });
+      notify({
+        tone: "success",
+        message: "Pembayaran dicatat dan masuk antrean verifikasi.",
+      });
+      setAmount("");
+      setReference("");
+      setNotes("");
+      await onChanged();
+    } catch (error) {
+      notify({
+        tone: "error",
+        message:
+          error instanceof Error ? error.message : "Pembayaran gagal dicatat.",
+      });
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+  const referenceField = (
+    <label>
+      Referensi
+      <input
+        value={reference}
+        onChange={(event) => setReference(event.target.value)}
+      />
+    </label>
+  );
+  const notesField = (
+    <label>
+      Catatan
+      <textarea
+        value={notes}
+        onChange={(event) => setNotes(event.target.value)}
+      />
+    </label>
+  );
+  return (
+    <form
+      className={booking ? frontOffice.paymentForm : styles.staffForm}
+      onSubmit={record}
+    >
+      {!booking ? (
+        <div className={styles.fieldGroup}>
+          <span>Booking</span>
+          <KookaSelect
+            ariaLabel="Booking untuk pembayaran"
+            onChange={(value) => {
+              setReservationId(value);
+              const booking = bookings.find((item) => item.id === value);
+              if (booking && Number(booking.folioBalanceIdr) > 0)
+                setAmount(String(Math.round(Number(booking.folioBalanceIdr))));
+              else setAmount("");
+            }}
+            options={bookings
+              .filter(
+                (booking) => !["CANCELLED", "EXPIRED"].includes(booking.status),
+              )
+              .map((booking) => ({
+                value: booking.id,
+                label: `${booking.bookingCode} — ${booking.bookerName}`,
+                description: `${human(booking.status)} · Saldo ${formatIdr(booking.folioBalanceIdr)}`,
+              }))}
+            placeholder="Pilih booking"
+            value={reservationId}
+          />
+        </div>
+      ) : null}
+      <div className={booking ? frontOffice.paymentFields : styles.formGrid}>
+        <label>
+          Nominal IDR
+          <MoneyInput
+            ariaLabel="Nominal pembayaran IDR"
+            className={booking ? frontOffice.paymentAmount : undefined}
+            onChange={setAmount}
+            required
+            value={amount}
+          />
+        </label>
+        <div className={styles.fieldGroup}>
+          <span>Metode</span>
+          <KookaSelect
+            ariaLabel="Metode pembayaran manual"
+            onChange={setMethod}
+            options={paymentMethods}
+            value={method}
+          />
+        </div>
+        {method === "BANK_TRANSFER" ? (
+          <div className={styles.fieldGroup}>
+            <span>Rekening penerima</span>
+            <KookaSelect
+              ariaLabel="Rekening KOOKA penerima transfer"
+              onChange={setPaymentInstructionVersionId}
+              options={paymentInstructions.map((instruction) => ({
+                value: instruction.paymentInstructionVersionId,
+                label: instruction.bankName,
+                description: `${instruction.accountHolder} · berakhir ${instruction.accountNumberLast4}`,
+              }))}
+              placeholder="Pilih rekening penerima"
+              value={paymentInstructionVersionId}
+            />
+          </div>
+        ) : null}
+        {!booking ? referenceField : null}
+      </div>
+      {booking ? (
+        <details className={frontOffice.paymentNotes}>
+          <summary>Referensi dan catatan</summary>
+          <div className={frontOffice.paymentFields}>
+            {referenceField}
+            {notesField}
+          </div>
+        </details>
+      ) : (
+        notesField
+      )}
+      <button
+        className={booking ? settings.primary : styles.primaryButton}
+        disabled={busy}
+        type="submit"
+      >
+        {busy ? "Menyimpan…" : "Catat pembayaran"}
+      </button>
+      {booking && localNotice ? (
+        <p
+          className={frontOffice.paymentNotice}
+          data-tone={localNotice.tone}
+          role={localNotice.tone === "error" ? "alert" : "status"}
+        >
+          {localNotice.message}
+        </p>
+      ) : null}
+    </form>
   );
 }
 
 function PaymentPanel({
   bookings,
+  initialBooking,
   paymentInstructions,
   loadPaymentPage,
   paymentPagination,
@@ -1234,6 +2032,7 @@ function PaymentPanel({
   onChanged,
 }: {
   bookings: Booking[];
+  initialBooking?: Booking;
   paymentInstructions: Commercial["paymentInstructions"];
   loadPaymentPage: (
     page: number,
@@ -1247,13 +2046,6 @@ function PaymentPanel({
   setNotice: (notice: Notice) => void;
   onChanged: () => Promise<void>;
 }) {
-  const [reservationId, setReservationId] = useState("");
-  const [amount, setAmount] = useState("");
-  const [method, setMethod] = useState("BANK_TRANSFER");
-  const [paymentInstructionVersionId, setPaymentInstructionVersionId] =
-    useState("");
-  const [reference, setReference] = useState("");
-  const [notes, setNotes] = useState("");
   const [reviewTarget, setReviewTarget] = useState<{
     paymentId: string;
     decision: "VERIFY" | "REJECT";
@@ -1279,47 +2071,6 @@ function PaymentPanel({
       });
     }
   };
-  async function record(event: React.FormEvent) {
-    event.preventDefault();
-    if (!reservationId || !amount || Number(amount) < 1) {
-      setNotice({
-        tone: "error",
-        message: "Pilih booking dan isi nominal pembayaran yang valid.",
-      });
-      return;
-    }
-    if (method === "BANK_TRANSFER" && !paymentInstructionVersionId) {
-      setNotice({
-        tone: "error",
-        message: "Pilih rekening KOOKA yang menerima transfer.",
-      });
-      return;
-    }
-    try {
-      await mutate("/api/staff/payments", {
-        action: "RECORD_FOR_REVIEW",
-        reservationId,
-        amountIdr: Number(amount),
-        method,
-        paymentInstructionVersionId:
-          method === "BANK_TRANSFER" ? paymentInstructionVersionId : null,
-        receivedAt: new Date().toISOString(),
-        reference: reference || null,
-        notes: notes || null,
-      });
-      setNotice({
-        tone: "success",
-        message: "Pembayaran dicatat dan masuk antrean verifikasi.",
-      });
-      await onChanged();
-    } catch (error) {
-      setNotice({
-        tone: "error",
-        message:
-          error instanceof Error ? error.message : "Pembayaran gagal dicatat.",
-      });
-    }
-  }
   async function review() {
     if (!reviewTarget || reviewReason.trim().length < 3) return;
     try {
@@ -1353,93 +2104,13 @@ function PaymentPanel({
         <div className={styles.panelHeader}>
           <h2>Catat pembayaran manual</h2>
         </div>
-        <form className={styles.staffForm} onSubmit={record}>
-          <div className={styles.fieldGroup}>
-            <span>Booking</span>
-            <KookaSelect
-              ariaLabel="Booking untuk pembayaran"
-              onChange={(value) => {
-                setReservationId(value);
-                const booking = bookings.find((item) => item.id === value);
-                if (booking && Number(booking.folioBalanceIdr) > 0)
-                  setAmount(
-                    String(Math.round(Number(booking.folioBalanceIdr))),
-                  );
-              }}
-              options={bookings
-                .filter(
-                  (booking) =>
-                    !["CANCELLED", "EXPIRED"].includes(booking.status),
-                )
-                .map((booking) => ({
-                  value: booking.id,
-                  label: `${booking.bookingCode} — ${booking.bookerName}`,
-                  description: `${human(booking.status)} · Saldo ${formatIdr(booking.folioBalanceIdr)}`,
-                }))}
-              placeholder="Pilih booking"
-              value={reservationId}
-            />
-          </div>
-          <div className={styles.formGrid}>
-            <label>
-              Nominal IDR
-              <MoneyInput
-                ariaLabel="Nominal pembayaran IDR"
-                onChange={setAmount}
-                required
-                value={amount}
-              />
-            </label>
-            <div className={styles.fieldGroup}>
-              <span>Metode</span>
-              <KookaSelect
-                ariaLabel="Metode pembayaran manual"
-                onChange={setMethod}
-                options={[
-                  { value: "BANK_TRANSFER", label: "Transfer bank" },
-                  { value: "CASH", label: "Tunai" },
-                  { value: "PAY_AT_CHECKIN", label: "Bayar check-in" },
-                  { value: "PAY_AT_CHECKOUT", label: "Bayar checkout" },
-                  { value: "OTHER", label: "Lainnya" },
-                ]}
-                value={method}
-              />
-            </div>
-            {method === "BANK_TRANSFER" ? (
-              <div className={styles.fieldGroup}>
-                <span>Rekening penerima</span>
-                <KookaSelect
-                  ariaLabel="Rekening KOOKA penerima transfer"
-                  onChange={setPaymentInstructionVersionId}
-                  options={paymentInstructions.map((instruction) => ({
-                    value: instruction.paymentInstructionVersionId,
-                    label: instruction.bankName,
-                    description: `${instruction.accountHolder} · berakhir ${instruction.accountNumberLast4}`,
-                  }))}
-                  placeholder="Pilih rekening penerima"
-                  value={paymentInstructionVersionId}
-                />
-              </div>
-            ) : null}
-            <label>
-              Referensi
-              <input
-                value={reference}
-                onChange={(event) => setReference(event.target.value)}
-              />
-            </label>
-          </div>
-          <label>
-            Catatan
-            <textarea
-              value={notes}
-              onChange={(event) => setNotes(event.target.value)}
-            />
-          </label>
-          <button className={styles.primaryButton} type="submit">
-            Simpan pembayaran
-          </button>
-        </form>
+        <PaymentRecordForm
+          bookings={bookings}
+          initialBooking={initialBooking}
+          onChanged={onChanged}
+          paymentInstructions={paymentInstructions}
+          setNotice={setNotice}
+        />
       </section>
       <section className={styles.panel}>
         <div className={styles.panelHeader}>
@@ -1624,7 +2295,7 @@ function StayPanel({
   roomMaster: RoomMaster;
   setNotice: (notice: Notice) => void;
   onChanged: () => Promise<void>;
-  onOpenPayment: () => void;
+  onOpenPayment: (booking: Booking) => void;
 }) {
   const [reservationRoomId, setReservationRoomId] = useState(
     initialReservationRoomId,
@@ -1922,7 +2593,7 @@ function StayPanel({
           </div>
         </div>
       </section>
-      <section className={styles.formCard}>
+      <section className={styles.formCard} id="stay-transition" tabIndex={-1}>
         <div className={styles.panelHeader}>
           <h2>Check-in, checkout & no-show</h2>
         </div>
@@ -1982,7 +2653,9 @@ function StayPanel({
               <button
                 className={styles.secondaryButton}
                 type="button"
-                onClick={onOpenPayment}
+                onClick={() => {
+                  if (selected) onOpenPayment(selected.booking);
+                }}
               >
                 Buka pembayaran
               </button>
@@ -2126,7 +2799,11 @@ function StayPanel({
           </button>
         </form>
       </section>
-      <section className={`${styles.formCard} ${styles.allocationCard}`}>
+      <section
+        className={`${styles.formCard} ${styles.allocationCard}`}
+        id="stay-allocation"
+        tabIndex={-1}
+      >
         <div className={styles.panelHeader}>
           <h2>Alokasi kamar pertama</h2>
           {selected?.room.roomUnitId ? (
@@ -2389,18 +3066,24 @@ function StayPanel({
 
 function FolioPanel({
   bookings,
+  initialBooking,
   setNotice,
   onChanged,
 }: {
   bookings: Booking[];
+  initialBooking?: Booking;
   setNotice: (notice: Notice) => void;
   onChanged: () => Promise<void>;
 }) {
-  const [folioId, setFolioId] = useState("");
+  const [folioId, setFolioId] = useState(initialBooking?.folioId ?? "");
   const [documentType, setDocumentType] = useState("INVOICE");
   const [scope, setScope] = useState("COMBINED");
-  const [recipientName, setRecipientName] = useState("");
-  const [recipientEmail, setRecipientEmail] = useState("");
+  const [recipientName, setRecipientName] = useState(
+    initialBooking?.bookerName ?? "",
+  );
+  const [recipientEmail, setRecipientEmail] = useState(
+    initialBooking?.bookerEmail ?? "",
+  );
   const [amount, setAmount] = useState("");
   const [description, setDescription] = useState("");
   const [reason, setReason] = useState("");

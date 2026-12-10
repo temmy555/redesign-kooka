@@ -10,6 +10,15 @@ import {
   setMenuItemSortOrder,
   setMenuItemAvailability,
 } from "../../../../../src/modules/commerce/menu-admin-service";
+import {
+  fnbStockMaximum,
+  fnbStockReceiptLimit,
+  fnbStockUnits,
+} from "../../../../../src/modules/commerce/fnb-stock";
+import {
+  getMenuStockHistory,
+  updateMenuStock,
+} from "../../../../../src/modules/commerce/menu-stock-service";
 import { AuthorizationError } from "../../../../../src/platform/authorization";
 import { AppError, toErrorResponse } from "../../../../../src/platform/errors";
 import { getActivePropertyId } from "../../../../../src/platform/property";
@@ -64,6 +73,26 @@ const schema = z.discriminatedUnion("action", [
     available: z.boolean(),
     reason,
   }),
+  z.object({
+    action: z.literal("SET_STOCK_TRACKING"),
+    menuItemId: z.uuid(),
+    tracked: z.boolean(),
+    unit: z.enum(fnbStockUnits),
+  }),
+  z.object({
+    action: z.literal("ADD_STOCK"),
+    menuItemId: z.uuid(),
+    quantity: z.number().int().min(1).max(fnbStockReceiptLimit),
+    note: z.string().trim().max(120).optional(),
+  }),
+  z.object({
+    action: z.literal("CORRECT_STOCK"),
+    menuItemId: z.uuid(),
+    quantity: z.number().int().min(0).max(fnbStockMaximum),
+    expectedQuantity: z.number().int().min(0).max(fnbStockMaximum),
+    expectedUnit: z.enum(fnbStockUnits),
+    note: z.string().trim().min(3).max(120),
+  }),
 ]);
 
 function failure(error: unknown) {
@@ -109,9 +138,20 @@ async function context() {
   };
 }
 
-export async function GET() {
+export async function GET(request?: Request) {
   try {
-    return NextResponse.json(await getMenuAdminOverview(await context()));
+    const requestContext = await context();
+    const stockItemId = request
+      ? new URL(request.url).searchParams.get("stockItemId")
+      : null;
+    if (stockItemId !== null)
+      return NextResponse.json(
+        await getMenuStockHistory({
+          ...requestContext,
+          menuItemId: z.uuid().parse(stockItemId),
+        }),
+      );
+    return NextResponse.json(await getMenuAdminOverview(requestContext));
   } catch (error) {
     return failure(error);
   }
@@ -128,6 +168,12 @@ export async function POST(request: Request) {
       );
     const body = schema.parse(await request.json());
     switch (body.action) {
+      case "SET_STOCK_TRACKING":
+      case "ADD_STOCK":
+      case "CORRECT_STOCK":
+        return NextResponse.json(
+          await updateMenuStock({ ...requestContext, idempotencyKey, ...body }),
+        );
       case "CREATE_CATEGORY":
         return NextResponse.json(
           await createMenuCategory({

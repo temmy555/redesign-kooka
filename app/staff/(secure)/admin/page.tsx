@@ -31,5 +31,10 @@ export default async function AdminPage() {
         <p>Akun Anda tidak memiliki permission administrasi.</p>
       </section>
     );
-  return <AdminWorkspace permissions={[...permissions].sort()} />;
+  return (
+    <AdminWorkspace
+      currentUserId={session.user.id}
+      permissions={[...permissions].sort()}
+    />
+  );
 }

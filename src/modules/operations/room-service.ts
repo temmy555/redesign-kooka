@@ -64,6 +64,7 @@ export async function getRoomBoard(params: {
     roomUnitId: string;
     roomNumber: string;
     roomTypeId: string | null;
+    roomTypeName: string | null;
     occupancyStatus: string;
     housekeepingStatus: string;
     serviceabilityStatus: string;
@@ -80,6 +81,8 @@ export async function getRoomBoard(params: {
     select
       u.id as "roomUnitId", u.room_number as "roomNumber",
       tp.room_type_id as "roomTypeId",
+      coalesce(room_type_version.name_id, room_type_version.name_en, room_type.code)
+        as "roomTypeName",
       case when current_assignment.id is not null then 'OCCUPIED'
            else coalesce(s.occupancy_status, 'VACANT') end as "occupancyStatus",
       coalesce(s.housekeeping_status, 'DIRTY') as "housekeepingStatus",
@@ -103,6 +106,17 @@ export async function getRoomBoard(params: {
         and (p.effective_to is null or p.effective_to > ${at})
       order by p.effective_from desc limit 1
     ) tp on true
+    left join room_types room_type on room_type.id = tp.room_type_id
+    left join lateral (
+      select v.name_id, v.name_en
+      from room_type_versions v
+      where v.room_type_id = tp.room_type_id
+        and v.lifecycle_status in ('ACTIVE', 'SCHEDULED')
+        and v.approval_status in ('APPROVED', 'NOT_REQUIRED')
+        and v.effective_from <= ${at}
+        and (v.effective_to is null or v.effective_to > ${at})
+      order by v.effective_from desc, v.version_number desc limit 1
+    ) room_type_version on true
     left join lateral (
       select a.id, a.room_stay_id, st.status as stay_status,
              r.booking_code, coalesce(g.full_name, r.booker_name) as guest_name

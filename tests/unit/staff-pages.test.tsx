@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   getOperationsQueues: vi.fn(),
   getFoodOrderQueue: vi.fn(),
   getFoodOrderPage: vi.fn(),
+  getPublicMenu: vi.fn(),
   replace: vi.fn(),
   refresh: vi.fn(),
   redirect: vi.fn(),
@@ -43,6 +44,7 @@ vi.mock("../../src/modules/operations/property-service", () => ({
 vi.mock("../../src/modules/commerce/fnb-service", () => ({
   getFoodOrderQueue: mocks.getFoodOrderQueue,
   getFoodOrderPage: mocks.getFoodOrderPage,
+  getPublicMenu: mocks.getPublicMenu,
 }));
 
 import SecureStaffLayout from "../../app/staff/(secure)/layout";
@@ -100,6 +102,7 @@ describe("Step 22A staff server pages", () => {
       lostFound: [],
     });
     mocks.getFoodOrderQueue.mockResolvedValue([]);
+    mocks.getPublicMenu.mockResolvedValue({ categories: [] });
     mocks.getFoodOrderPage.mockResolvedValue({
       orders: [],
       pagination: {
@@ -165,7 +168,7 @@ describe("Step 22A staff server pages", () => {
       renderToStaticMarkup(
         await FrontOfficePage({ searchParams: Promise.resolve({}) }),
       ),
-    ).toContain("Booking manual / multi-room");
+    ).toContain("Daftar Booking");
 
     mocks.getActivePermissionCodes.mockResolvedValue(
       new Set(["configuration.view", "room_master.view"]),
@@ -276,7 +279,7 @@ describe("Step 22A staff server pages", () => {
 
   it("renders legacy F&B states with simple operational labels and denies unrelated roles", async () => {
     mocks.getActivePermissionCodes.mockResolvedValue(
-      new Set(["fnb.order.manage"]),
+      new Set(["fnb.order.manage", "fnb.charge.manage"]),
     );
     const statuses = [
       "ENTERED",
@@ -332,17 +335,26 @@ describe("Step 22A staff server pages", () => {
         to: orders.length,
       },
     });
-    const html = renderToStaticMarkup(await FnbPage());
+    const html = renderToStaticMarkup(
+      await FnbPage({
+        searchParams: Promise.resolve({ view: "orders", payment: "UNPAID" }),
+      }),
+    );
+    expect(mocks.getFoodOrderPage).toHaveBeenCalledWith(
+      expect.objectContaining({ payment: "UNPAID" }),
+    );
     expect(html).toContain("FNB-0");
     expect(html).toContain("Tamu kamar");
-    expect(html).toContain("standalone");
-    expect(html).toContain("Nasi Goreng KOOKA");
+    expect(html).toContain("Tagihan kamar");
     expect(html).toContain("Rp55.000");
-    expect(html).toContain("Total tagihan");
-    expect(html).toContain("Print invoice F&amp;B");
-    expect(html).toContain("FRC-001");
-    expect(html).toContain("Sedang diproses");
-    expect(html).toContain("Selesai / disajikan");
+    expect(html).toContain("Status order");
+    expect(html).toContain("Belum bayar");
+    expect(html).toContain("Lunas");
+    expect(html.match(/>Cetak Nota</gu)).toHaveLength(1);
+    expect(html).toContain("Baru");
+    expect(html).toContain("Diproses");
+    expect(html).not.toContain("Antrean");
+    expect(html).toContain("Disajikan");
     expect(html).toContain("Dibatalkan");
 
     mocks.getActivePermissionCodes.mockResolvedValue(new Set());

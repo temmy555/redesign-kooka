@@ -2,6 +2,11 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import {
+  cardLast4Pattern,
+  edcBankNameMaxLength,
+  fnbPaymentMethods,
+} from "../../../../../src/modules/commerce/fnb-payment";
+import {
   cancelFoodOrder,
   createPaperFoodOrder,
   getFoodOrderQueue,
@@ -20,7 +25,7 @@ export const runtime = "nodejs";
 const reason = z.string().trim().min(3).max(1_000);
 const schema = z.discriminatedUnion("action", [
   z.object({
-    action: z.literal("CREATE_PAPER_ORDER"),
+    action: z.enum(["CREATE_PAPER_ORDER", "CREATE_POS_ORDER"]),
     settlementRoute: z.enum(["STANDALONE", "ROOM_CHARGE"]),
     customerName: z.string().trim().min(1).max(160).optional(),
     notes: z.string().trim().max(2_000).optional(),
@@ -60,16 +65,30 @@ const schema = z.discriminatedUnion("action", [
     action: z.literal("CANCEL_ORDER"),
     foodOrderId: z.string().uuid(),
     reason,
+    returnStock: z.boolean().optional(),
     serviceDate: z.iso.date().optional(),
   }),
-  z.object({
-    action: z.literal("RECORD_STANDALONE_PAYMENT"),
-    foodOrderId: z.string().uuid(),
-    method: z.enum(["CASH", "BANK_TRANSFER", "OTHER"]),
-    amountIdr: z.number().int().positive(),
-    reference: z.string().trim().max(160).optional(),
-    recipientName: z.string().trim().min(1).max(160),
-  }),
+  z
+    .object({
+      action: z.literal("RECORD_STANDALONE_PAYMENT"),
+      foodOrderId: z.string().uuid(),
+      method: z.enum(fnbPaymentMethods),
+      amountIdr: z.number().int().positive(),
+      reference: z.string().trim().max(160).optional(),
+      edcBankName: z
+        .string()
+        .trim()
+        .min(1)
+        .max(edcBankNameMaxLength)
+        .optional(),
+      edcCardLast4: z.string().regex(cardLast4Pattern).optional(),
+      recipientName: z.string().trim().min(1).max(160),
+    })
+    .refine(({ method, reference, edcBankName, edcCardLast4 }) =>
+      method === "EDC"
+        ? Boolean(edcBankName && edcCardLast4) && reference === undefined
+        : edcBankName === undefined && edcCardLast4 === undefined,
+    ),
 ]);
 
 function failure(error: unknown) {
@@ -121,10 +140,12 @@ export async function POST(request: Request) {
     const body = schema.parse(await request.json());
     switch (body.action) {
       case "CREATE_PAPER_ORDER":
+      case "CREATE_POS_ORDER":
         return NextResponse.json(
           await createPaperFoodOrder({
             ...requestContext,
             idempotencyKey,
+            ...(body.action === "CREATE_POS_ORDER" ? { source: "POS" } : {}),
             settlementRoute: body.settlementRoute,
             customerName: body.customerName,
             notes: body.notes,
@@ -164,6 +185,9 @@ export async function POST(request: Request) {
             idempotencyKey,
             foodOrderId: body.foodOrderId,
             reason: body.reason,
+            ...(body.returnStock === undefined
+              ? {}
+              : { returnStock: body.returnStock }),
             serviceDate: body.serviceDate,
           }),
         );
@@ -176,6 +200,8 @@ export async function POST(request: Request) {
             method: body.method,
             amountIdr: body.amountIdr,
             reference: body.reference,
+            edcBankName: body.edcBankName,
+            edcCardLast4: body.edcCardLast4,
             recipientName: body.recipientName,
           }),
           { status: 201 },

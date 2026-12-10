@@ -85,6 +85,7 @@ describe("room service", () => {
           roomUnitId: U1,
           roomNumber: "1",
           roomTypeId: U2,
+          roomTypeName: "Queen Room With Garden View",
           occupancyStatus: "OCCUPIED",
           housekeepingStatus: "INSPECTED",
           serviceabilityStatus: "IN_SERVICE",
@@ -109,6 +110,7 @@ describe("room service", () => {
     expect(board.rooms[0]).toMatchObject({
       guestName: "B*** S***",
       bookingCode: "EFGH",
+      roomTypeName: "Queen Room With Garden View",
       nextArrivalGuestName: "S*** W***",
       nextArrivalBookingCode: "MNOP",
     });

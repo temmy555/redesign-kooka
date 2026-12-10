@@ -513,6 +513,18 @@ h3 {
   object-fit: cover;
 }
 
+.landing-page .landing-photo-grade {
+  filter: sepia(0.18) saturate(0.9) contrast(0.97) brightness(0.99);
+}
+
+.landing-page .landing-hero-courtyard {
+  object-position: center 34%;
+}
+
+.landing-page .hero-visual:has(> .landing-hero-courtyard)::after {
+  background: linear-gradient(160deg, transparent 48%, rgba(44, 31, 19, 0.17));
+}
+
 .hero-video {
   position: absolute;
   inset: 0;

@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import type { FnbStockUnit } from "../../modules/commerce/fnb-stock";
 import {
   boolean,
   check,
@@ -156,9 +157,16 @@ export const menuItems = pgTable(
     sortOrder: integer("sort_order").notNull().default(0),
     status: status().notNull().default("ACTIVE"),
     currentlyAvailable: boolean("currently_available").notNull().default(true),
+    stockTracked: boolean("stock_tracked").notNull().default(false),
+    stockQuantity: integer("stock_quantity").notNull().default(0),
+    stockUnit: varchar("stock_unit", { length: 12 }).$type<FnbStockUnit>().notNull().default("buah"),
     ...trackedColumns,
   },
-  (table) => [uniqueIndex("uq_menu_items_code").on(table.categoryId, table.code)],
+  (table) => [
+    uniqueIndex("uq_menu_items_code").on(table.categoryId, table.code),
+    check("ck_menu_item_stock_quantity", sql`${table.stockQuantity} >= 0`),
+    check("ck_menu_item_stock_unit", sql`${table.stockUnit} in ('kaleng', 'botol', 'buah', 'porsi')`),
+  ],
 );
 
 export const menuItemVersions = pgTable(
@@ -213,6 +221,37 @@ export const foodOrders = pgTable(
   ],
 );
 
+export const menuItemStockMovements = pgTable(
+  "menu_item_stock_movements",
+  {
+    id: id(),
+    menuItemId: uuid("menu_item_id").notNull().references(() => menuItems.id, { onDelete: "restrict" }),
+    foodOrderId: uuid("food_order_id").references(() => foodOrders.id, { onDelete: "restrict" }),
+    quantityDelta: integer("quantity_delta").notNull(),
+    isCorrection: boolean("is_correction").notNull().default(false),
+    stockUnit: varchar("stock_unit", { length: 12 }).$type<FnbStockUnit>().notNull(),
+    note: varchar("note", { length: 120 }),
+    ...appendOnlyColumns,
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "restrict" }),
+  },
+  (table) => [
+    index("ix_menu_stock_movement_item").on(table.menuItemId, table.createdAt),
+    uniqueIndex("uq_menu_stock_movement_order_item")
+      .on(table.foodOrderId, table.menuItemId)
+      .where(sql`${table.quantityDelta} < 0`),
+    uniqueIndex("uq_menu_stock_return_order_item")
+      .on(table.foodOrderId, table.menuItemId)
+      .where(sql`${table.foodOrderId} is not null and ${table.quantityDelta} > 0`),
+    check("ck_menu_stock_movement_delta", sql`
+      ${table.quantityDelta} <> 0 and (
+        (${table.isCorrection} and ${table.foodOrderId} is null)
+        or (not ${table.isCorrection} and (${table.foodOrderId} is not null or ${table.quantityDelta} > 0))
+      )
+    `),
+    check("ck_menu_stock_movement_unit", sql`${table.stockUnit} in ('kaleng', 'botol', 'buah', 'porsi')`),
+  ],
+);
+
 export const foodOrderItems = pgTable(
   "food_order_items",
   {
@@ -247,6 +286,8 @@ export const foodOrderPayments = pgTable(
     amountIdr: money("amount_idr").notNull(),
     status: status().notNull().default("PAID"),
     reference: varchar("reference", { length: 160 }),
+    edcBankName: varchar("edc_bank_name", { length: 80 }),
+    edcCardLast4: varchar("edc_card_last4", { length: 4 }),
     receivedAt: utcTimestamp("received_at").notNull().defaultNow(),
     voidedAt: utcTimestamp("voided_at"),
     voidReason: text("void_reason"),
@@ -261,7 +302,13 @@ export const foodOrderPayments = pgTable(
     index("ix_food_order_payments_order").on(table.foodOrderId, table.status),
     check("ck_food_order_payment_amount", sql`${table.amountIdr} > 0`),
     check("ck_food_order_payment_status", sql`${table.status} in ('PAID', 'VOIDED')`),
-    check("ck_food_order_payment_method", sql`${table.method} in ('CASH', 'BANK_TRANSFER', 'OTHER')`),
+    check("ck_food_order_payment_method", sql`${table.method} in ('CASH', 'QRIS', 'EDC', 'BANK_TRANSFER', 'OTHER')`),
+    check("ck_food_order_payment_edc_details", sql`
+      (${table.method} = 'EDC'
+        and ${table.edcBankName} is not null and btrim(${table.edcBankName}) <> ''
+        and ${table.edcCardLast4} is not null and ${table.edcCardLast4} ~ '^[0-9]{4}$')
+      or (${table.method} <> 'EDC' and ${table.edcBankName} is null and ${table.edcCardLast4} is null)
+    `),
   ],
 );
 

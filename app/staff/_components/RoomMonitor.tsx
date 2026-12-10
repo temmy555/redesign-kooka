@@ -10,6 +10,7 @@ export interface RoomMonitorRoom {
   roomUnitId: string;
   roomNumber: string;
   roomTypeId: string | null;
+  roomTypeName: string | null;
   occupancyStatus: string;
   housekeepingStatus: string;
   serviceabilityStatus: string;
@@ -311,7 +312,15 @@ export default function RoomMonitor({
               >
                 <span className={styles.roomAccent} />
                 <div className={styles.roomTop}>
-                  <span className={styles.roomNumber}>{room.roomNumber}</span>
+                  <div className={styles.roomIdentity}>
+                    <span className={styles.roomNumber}>{room.roomNumber}</span>
+                    <span
+                      aria-label="Jenis kamar"
+                      className={styles.roomTypeName}
+                    >
+                      {room.roomTypeName ?? "Jenis kamar belum diatur"}
+                    </span>
+                  </div>
                   <span className={styles.statusPill}>
                     {conditionLabel(condition, room)}
                   </span>

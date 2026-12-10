@@ -130,4 +130,25 @@ export const migrations = Object.freeze([
     description:
       "Add configurable sort_order fields for menu categories and menu items",
   }),
+  Object.freeze({
+    id: "0022_fnb_pos_payment_methods",
+    path: "database/migrations/after-drizzle/0022_fnb_pos_payment_methods.sql",
+    description:
+      "QRIS and EDC payments with validated EDC bank and card last four",
+  }),
+  Object.freeze({
+    id: "0023_fnb_menu_stock",
+    path: "database/migrations/after-drizzle/0023_fnb_menu_stock.sql",
+    description: "Opt-in menu inventory and POS stock movement history",
+  }),
+  Object.freeze({
+    id: "0024_fnb_stock_returns",
+    path: "database/migrations/after-drizzle/0024_fnb_stock_returns.sql",
+    description: "Record stock returned from a cancelled POS order",
+  }),
+  Object.freeze({
+    id: "0025_fnb_stock_corrections",
+    path: "database/migrations/after-drizzle/0025_fnb_stock_corrections.sql",
+    description: "Record corrections from physical counts of tracked F&B stock",
+  }),
 ]);

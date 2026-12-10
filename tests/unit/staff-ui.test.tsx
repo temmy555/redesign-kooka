@@ -89,6 +89,7 @@ const roomBoard: RoomBoardData = {
       roomUnitId: U1,
       roomNumber: "1",
       roomTypeId: U1,
+      roomTypeName: "Queen Room With Garden View",
       occupancyStatus: "OCCUPIED",
       housekeepingStatus: "INSPECTED",
       serviceabilityStatus: "IN_SERVICE",
@@ -105,6 +106,7 @@ const roomBoard: RoomBoardData = {
       roomUnitId: "22222222-2222-4222-a222-222222222222",
       roomNumber: "2",
       roomTypeId: U1,
+      roomTypeName: "Family Room",
       occupancyStatus: "VACANT",
       housekeepingStatus: "INSPECTED",
       serviceabilityStatus: "IN_SERVICE",
@@ -189,7 +191,7 @@ describe("Step 22A staff UI", () => {
       />,
     );
     expect(frontOffice).toContain("Front Office");
-    expect(frontOffice).toContain("Booking manual / multi-room");
+    expect(frontOffice).toContain("Daftar Booking");
     expect(frontOffice).not.toContain("JSON");
     expect(admin).toContain("Pengaturan");
     expect(admin).toContain("Setup awal");
@@ -358,7 +360,38 @@ describe("Step 22A staff UI", () => {
         onChange={vi.fn()}
       />,
     );
-    const fnb = renderToStaticMarkup(<FnbActions orders={[]} />);
+    const fnb = renderToStaticMarkup(
+      <FnbActions
+        canManageCharge
+        categories={[
+          {
+            id: U1,
+            code: "MINUMAN",
+            name: "Minuman",
+            sortOrder: 0,
+            items: [
+              {
+                id: U1,
+                code: "TEH",
+                name: "Es Teh",
+                versionId: U1,
+                versionNumber: 1,
+                available: true,
+                priceIdr: 10000,
+                estimatedTotalIdr: 11000,
+                taxIncluded: false,
+                serviceChargeIncluded: false,
+              },
+            ],
+          },
+        ]}
+        history={null}
+        payment="ALL"
+        search=""
+        status="ALL"
+        view="register"
+      />,
+    );
     expect(money).toContain("1.500.000");
     expect(money).toContain('inputMode="numeric"');
     expect(money).not.toContain('type="number"');
@@ -368,11 +401,12 @@ describe("Step 22A staff UI", () => {
     expect(upload).toContain("Belum ada file dipilih");
     expect(fnb).not.toContain("<select");
     expect(fnb).not.toContain('type="number"');
-    expect(fnb).toContain("Bebankan ke kamar");
-    expect(fnb).toContain("Dibuat otomatis saat disimpan");
-    expect(fnb).toContain("26080301");
-    expect(fnb).toContain("Tambahkan semua menu dalam satu pesanan");
-    expect(fnb).toContain("+ Tambahkan menu");
+    expect(fnb).toContain("Ke kamar");
+    expect(fnb).toContain("Cari menu");
+    expect(fnb).toContain("Minuman");
+    expect(fnb).toContain('aria-label="Tambah Es Teh"');
+    expect(fnb).toContain("Rp11.000");
+    expect(fnb).toContain("Simpan belum bayar");
   });
 
   it("prevents an external login redirect", () => {
@@ -480,6 +514,8 @@ describe("Step 22A staff UI", () => {
       />,
     );
     expect(html).toContain("Pantauan kamar");
+    expect(html).toContain("Queen Room With Garden View");
+    expect(html).toContain("Family Room");
     expect(html).toContain("Budi Santoso");
     expect(html).toContain("Tamu berikutnya");
     expect(html).toContain("Sari Wijaya");
