@@ -173,6 +173,9 @@ export const paymentInstructionVersions = pgTable(
     accountHolder: varchar("account_holder", { length: 160 }).notNull(),
     accountNumberCiphertext: text("account_number_ciphertext").notNull(),
     accountNumberLast4: varchar("account_number_last4", { length: 4 }).notNull(),
+    method: varchar("method", { length: 20 }).notNull().default("BANK_TRANSFER"),
+    qrisFileId: uuid("qris_file_id").references(() => storedFiles.id, { onDelete: "restrict" }),
+    qrisNmid: varchar("qris_nmid", { length: 40 }),
     currency: currency().notNull().default("IDR"),
     instructionId: text("instruction_id").notNull(),
     instructionEn: text("instruction_en").notNull(),
@@ -189,6 +192,8 @@ export const paymentInstructionVersions = pgTable(
     check("ck_payment_instruction_lifecycle", sql`${table.lifecycleStatus} in ('DRAFT', 'SCHEDULED', 'ACTIVE', 'RETIRED')`),
     check("ck_payment_instruction_approval", sql`${table.approvalStatus} in ('NOT_REQUIRED', 'PENDING', 'APPROVED', 'REJECTED')`),
     check("ck_payment_instruction_currency", sql`${table.currency} = 'IDR'`),
+    check("ck_payment_instruction_method", sql`${table.method} in ('BANK_TRANSFER', 'QRIS')`),
+    check("ck_payment_instruction_qris_file", sql`(${table.method} = 'QRIS') = (${table.qrisFileId} is not null)`),
     check("ck_payment_instruction_period", sql`${table.effectiveTo} is null or ${table.effectiveTo} > ${table.effectiveFrom}`),
   ],
 );

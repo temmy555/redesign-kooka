@@ -453,8 +453,7 @@
 .orderRow {
   display: grid;
   grid-template-columns:
-    minmax(125px, 1fr) minmax(105px, 0.58fr) minmax(100px, 0.52fr)
-    minmax(78px, 0.4fr) 112px;
+    minmax(125px, 1fr) minmax(100px, 0.52fr) minmax(78px, 0.4fr) 112px;
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
@@ -493,26 +492,6 @@
   text-align: left;
   text-decoration: underline;
   text-underline-offset: 3px;
-}
-
-.orderStatus,
-.orderStatusText {
-  min-height: 44px;
-  width: 100%;
-  padding: 6px;
-  border: 1px solid var(--pos-border);
-  border-radius: 7px;
-  background: var(--pos-panel);
-  color: var(--pos-ink);
-  font:
-    550 13px / 1.3 system-ui,
-    sans-serif;
-}
-
-.orderStatusText {
-  display: inline-flex;
-  align-items: center;
-  border-color: transparent;
 }
 
 .paymentBadge {
@@ -672,10 +651,6 @@
     margin-bottom: 2px;
     color: var(--pos-muted);
     font-size: 12px;
-  }
-
-  .orderStatus {
-    max-width: 170px;
   }
 }
 

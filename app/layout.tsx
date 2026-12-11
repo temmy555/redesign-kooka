@@ -12,7 +12,7 @@ export const metadata: Metadata = {
   metadataBase: new URL(process.env.APP_URL ?? "http://localhost:3000"),
   title: {
     default: "KOOKA Residence Surabaya",
-    template: "%s · KOOKA Residence Surabaya",
+    template: "%s | KOOKA Residence Surabaya",
   },
   description:
     "Urban Tropical Retreat di Surabaya — penginapan yang tenang, hangat, hijau, dan personal dengan direct booking.",
@@ -26,7 +26,7 @@ export const metadata: Metadata = {
     locale: "id_ID",
     alternateLocale: "en_US",
     siteName: "KOOKA Residence Surabaya",
-    title: "KOOKA Residence Surabaya · Urban Tropical Retreat",
+    title: "KOOKA Residence Surabaya | Urban Tropical Retreat",
     description:
       "Tempat tenang, hangat, dan hijau untuk beristirahat di Surabaya.",
     images: [
@@ -34,7 +34,7 @@ export const metadata: Metadata = {
         url: "/og.png",
         width: 1200,
         height: 630,
-        alt: "KOOKA Residence Surabaya · Urban Tropical Retreat",
+        alt: "KOOKA Residence Surabaya, Urban Tropical Retreat",
       },
     ],
   },
@@ -66,7 +66,7 @@ export default async function RootLayout({
         {children}
         {previewActive ? (
           <aside className="maintenance-preview-banner">
-            <span>Production preview · public maintenance remains active</span>
+            <span>Production preview, public maintenance remains active</span>
             <form action="/api/maintenance-preview/logout" method="post">
               <button type="submit">Exit preview</button>
             </form>

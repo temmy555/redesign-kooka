@@ -5,13 +5,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActionDialog,
   DateField,
-  FileField,
   KookaSelect,
   MoneyInput,
   ReasonDialog,
   nextDate,
 } from "./FormControls";
-import SignaturePad from "./SignaturePad";
+import CheckInWizard from "./CheckInWizard";
 import StaffNotice from "./StaffNotice";
 import PaginationControls from "./PaginationControls";
 import type { PaginationMeta } from "../../../src/platform/pagination";
@@ -143,9 +142,11 @@ type Commercial = {
     nameId: string | null;
     lifecycleStatus: string | null;
     sourceEligibility?: string;
+    roomTypeIds?: string[];
   }>;
   paymentInstructions: Array<{
     paymentInstructionVersionId: string;
+    method?: "BANK_TRANSFER" | "QRIS";
     bankName: string;
     accountHolder: string;
     accountNumberLast4: string;
@@ -154,6 +155,7 @@ type Commercial = {
 
 type QuoteRoom = {
   roomTypeId: string;
+  ratePlanCode?: string;
   adults: number;
   children: number;
   infants: number;
@@ -217,6 +219,23 @@ async function mutate(endpoint: string, body: Record<string, unknown>) {
   const result: unknown = await response.json();
   if (!response.ok) throw new Error(errorMessage(result));
   return result as Record<string, unknown>;
+}
+
+const stayActionLabels: Record<string, string> = {
+  MARK_DUE_IN: "Tandai due-in",
+  CHECK_IN: "Check-in",
+  MARK_DUE_OUT: "Tandai due-out",
+  CHECK_OUT: "Checkout",
+  MARK_NO_SHOW: "Tandai no-show",
+  REOPEN_NO_SHOW: "Buka kembali no-show",
+  RELEASE_NO_SHOW: "Lepaskan kamar no-show",
+};
+
+/** Catatan opsional: kosong memakai teks bawaan, teks pendek ikut dicatat. */
+function reasonOrDefault(value: string, fallback: string) {
+  const reason = value.trim();
+  if (reason.length >= 3) return reason;
+  return reason ? `${fallback}: ${reason}` : fallback;
 }
 
 function formatIdr(value: string | number) {
@@ -657,7 +676,21 @@ function BookingPanel({
   const defaults = manualBookingDefaults(today);
   const [checkInDate, setCheckInDate] = useState(defaults.checkInDate);
   const [checkoutDate, setCheckoutDate] = useState(defaults.checkoutDate);
-  const [ratePlanCode, setRatePlanCode] = useState(defaults.ratePlanCode);
+  // Rate plans price specific room types, so each room uses a plan that has a
+  // price for its own type; staff only choose when a type has several plans.
+  function plansFor(roomTypeId: string) {
+    return commercial.ratePlans.filter((plan) =>
+      plan.roomTypeIds?.includes(roomTypeId),
+    );
+  }
+  function ratePlanFor(room: QuoteRoom) {
+    const plans = plansFor(room.roomTypeId);
+    return (
+      plans.find((plan) => plan.code === room.ratePlanCode)?.code ??
+      plans[0]?.code ??
+      ""
+    );
+  }
   const [rooms, setRooms] = useState<QuoteRoom[]>(defaults.rooms);
   const [quote, setQuote] = useState<Record<string, unknown> | null>(null);
   const [bookerName, setBookerName] = useState(defaults.bookerName);
@@ -672,7 +705,6 @@ function BookingPanel({
     const nextDefaults = manualBookingDefaults(toJakartaDateString());
     setCheckInDate(nextDefaults.checkInDate);
     setCheckoutDate(nextDefaults.checkoutDate);
-    setRatePlanCode(nextDefaults.ratePlanCode);
     setRooms(nextDefaults.rooms);
     setQuote(null);
     setBookerName(nextDefaults.bookerName);
@@ -693,10 +725,22 @@ function BookingPanel({
 
   async function createQuote(event: React.FormEvent) {
     event.preventDefault();
-    if (!ratePlanCode || rooms.some((room) => !room.roomTypeId)) {
+    if (rooms.some((room) => !room.roomTypeId)) {
       setNotice({
         tone: "error",
-        message: "Pilih rate plan dan tipe kamar terlebih dahulu.",
+        message: "Pilih tipe kamar terlebih dahulu.",
+      });
+      return;
+    }
+    const pricedRooms = rooms.map((room) => ({
+      ...room,
+      ratePlanCode: ratePlanFor(room),
+    }));
+    if (pricedRooms.some((room) => !room.ratePlanCode)) {
+      setNotice({
+        tone: "error",
+        message:
+          "Ada tipe kamar yang belum punya harga. Atur harganya di Pengaturan → Harga & pembayaran.",
       });
       return;
     }
@@ -713,10 +757,10 @@ function BookingPanel({
         action: "QUOTE",
         checkInDate,
         checkoutDate,
-        ratePlanCode,
+        ratePlanCode: pricedRooms[0].ratePlanCode,
         language: "id",
         displayCurrency: "IDR",
-        rooms,
+        rooms: pricedRooms,
       });
       setQuote(result);
       setNotice({
@@ -804,21 +848,6 @@ function BookingPanel({
                 onChange={setCheckoutDate}
               />
             </div>
-            <div className={styles.fieldGroup}>
-              <span>Rate plan</span>
-              <KookaSelect
-                ariaLabel="Rate plan"
-                emptyMessage="Belum ada rate plan aktif untuk booking manual."
-                onChange={setRatePlanCode}
-                options={commercial.ratePlans.map((plan) => ({
-                  value: plan.code,
-                  label: plan.nameId ?? plan.code,
-                  description: `${plan.code} · booking manual`,
-                }))}
-                placeholder="Pilih rate plan"
-                value={ratePlanCode}
-              />
-            </div>
           </div>
           <div className={styles.roomRows}>
             {rooms.map((room, index) => (
@@ -829,16 +858,38 @@ function BookingPanel({
                     ariaLabel={`Tipe kamar ${index + 1}`}
                     emptyMessage="Belum ada tipe kamar aktif."
                     onChange={(value) =>
-                      updateRoom(index, { roomTypeId: value })
+                      updateRoom(index, {
+                        roomTypeId: value,
+                        ratePlanCode: undefined,
+                      })
                     }
-                    options={roomMaster.roomTypes.map((type) => ({
-                      value: type.roomTypeId,
-                      label: type.nameId ?? type.code,
-                      description: `${type.code} · maks. ${type.maximumTotalGuests ?? "—"} tamu${type.extraBedAllowed ? " · extra bed tersedia" : ""}`,
-                    }))}
+                    options={roomMaster.roomTypes.map((type) => {
+                      const priced = plansFor(type.roomTypeId).length > 0;
+                      return {
+                        value: type.roomTypeId,
+                        label: type.nameId ?? type.code,
+                        description: priced
+                          ? `Maks. ${type.maximumTotalGuests ?? "—"} tamu${type.extraBedAllowed ? ", extra bed tersedia" : ""}`
+                          : "Belum ada harga untuk tipe kamar ini",
+                        disabled: !priced,
+                      };
+                    })}
                     placeholder="Pilih tipe kamar"
                     value={room.roomTypeId}
                   />
+                  {room.roomTypeId && plansFor(room.roomTypeId).length > 1 ? (
+                    <KookaSelect
+                      ariaLabel={`Harga kamar ${index + 1}`}
+                      onChange={(value) =>
+                        updateRoom(index, { ratePlanCode: value })
+                      }
+                      options={plansFor(room.roomTypeId).map((plan) => ({
+                        value: plan.code,
+                        label: plan.nameId ?? plan.code,
+                      }))}
+                      value={ratePlanFor(room)}
+                    />
+                  ) : null}
                 </div>
                 <label>
                   Dewasa
@@ -1072,7 +1123,18 @@ function stayDates(checkIn: string, checkOut: string) {
   );
 }
 
+/** Cancelled or expired bookings no longer owe anything. */
+function bookingClosed(booking: Pick<Booking, "status">) {
+  return booking.status === "CANCELLED" || booking.status === "EXPIRED";
+}
+
 function balanceSummary(booking: Booking) {
+  if (bookingClosed(booking)) {
+    const paid = Number(booking.verifiedPaymentIdr ?? 0);
+    return paid >= 0.5
+      ? `Dibayar ${formatIdr(paid)} · perlu refund`
+      : "Tidak ada tagihan";
+  }
   if (!booking.folioId) return "Tagihan belum tersedia";
   const balance = Number(booking.folioBalanceIdr);
   if (balance < -0.5) return `Kelebihan ${formatIdr(-balance)}`;
@@ -1082,11 +1144,19 @@ function balanceSummary(booking: Booking) {
 
 const paymentMethods = [
   { value: "BANK_TRANSFER", label: "Transfer bank" },
+  { value: "QRIS", label: "QRIS" },
   { value: "CASH", label: "Tunai" },
   { value: "PAY_AT_CHECKIN", label: "Bayar saat check-in" },
   { value: "PAY_AT_CHECKOUT", label: "Bayar saat checkout" },
   { value: "OTHER", label: "Lainnya" },
 ];
+
+function paymentMethodLabel(method: string) {
+  return (
+    paymentMethods.find((entry) => entry.value === method)?.label ??
+    human(method)
+  );
+}
 
 const paymentStatusLabels: Record<string, string> = {
   PENDING_VERIFICATION: "Menunggu verifikasi",
@@ -1094,6 +1164,55 @@ const paymentStatusLabels: Record<string, string> = {
   REJECTED: "Ditolak",
   VOIDED: "Dibatalkan",
 };
+
+/**
+ * Memanjangkan kartu sampai bawah layar tanpa membuat halaman ter-scroll:
+ * tinggi = sisa layar di bawah kartu dikurangi padding/margin pembungkusnya.
+ */
+function useFillViewport(ref: React.RefObject<HTMLElement | null>, deps: unknown[]) {
+  useEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    function spaceBelow(target: HTMLElement) {
+      let total = 0;
+      let node: HTMLElement | null = target;
+      while (node && node !== document.body) {
+        const parent: HTMLElement | null = node.parentElement;
+        if (!parent) break;
+        const own = getComputedStyle(node);
+        const holder = getComputedStyle(parent);
+        total +=
+          (parseFloat(own.marginBottom) || 0) +
+          (parseFloat(holder.paddingBottom) || 0) +
+          (parseFloat(holder.borderBottomWidth) || 0);
+        const bottom = node.getBoundingClientRect().bottom;
+        for (
+          let sibling = node.nextElementSibling;
+          sibling;
+          sibling = sibling.nextElementSibling
+        ) {
+          const box = sibling.getBoundingClientRect();
+          if (box.height && box.top >= bottom - 1) total += box.height;
+        }
+        node = parent;
+      }
+      return total;
+    }
+    function fit() {
+      if (!element) return;
+      element.style.minHeight = "";
+      if (window.innerWidth < 760) return;
+      const top = element.getBoundingClientRect().top + window.scrollY;
+      const target = window.innerHeight - top - spaceBelow(element);
+      if (target > element.offsetHeight)
+        element.style.minHeight = `${Math.floor(target)}px`;
+    }
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+}
 
 function BookingTable({
   active,
@@ -1136,12 +1255,14 @@ function BookingTable({
   const [cancelReason, setCancelReason] = useState("");
   const cancelling = useRef(false);
   const detail = useRef<HTMLElement>(null);
+  const listRef = useRef<HTMLElement>(null);
   const searchField = useRef<HTMLInputElement>(null);
   const detailButtons = useRef(new Map<string, HTMLButtonElement>());
   const pending = result?.query !== query;
   const bookings = pending ? [] : result.rows;
   const pagination = pending ? emptyPagination : result.pagination;
   const selected = bookings.find((booking) => booking.id === selectedId);
+  useFillViewport(listRef, [active, bookings.length, selectedId, pending]);
 
   useEffect(() => {
     if (!active) return;
@@ -1243,7 +1364,11 @@ function BookingTable({
       className={frontOffice.bookingLayout}
       data-detail-open={Boolean(selected)}
     >
-      <section className={frontOffice.list} aria-label="Daftar Booking">
+      <section
+        aria-label="Daftar Booking"
+        className={frontOffice.list}
+        ref={listRef}
+      >
         <form
           className={frontOffice.filters}
           onSubmit={(event) => {
@@ -1268,22 +1393,22 @@ function BookingTable({
           </label>
           <label>
             Status booking
-            <select
-              onChange={(event) =>
+            <KookaSelect
+              onChange={(status) =>
                 updateQuery({
-                  status: event.target.value,
+                  status,
                   search: search.trim(),
                 })
               }
+              options={[
+                { value: "ALL", label: "Semua status" },
+                ...bookingStatuses.map((status) => ({
+                  value: status,
+                  label: bookingStatusLabel(status),
+                })),
+              ]}
               value={query.status}
-            >
-              <option value="ALL">Semua status</option>
-              {bookingStatuses.map((status) => (
-                <option key={status} value={status}>
-                  {bookingStatusLabel(status)}
-                </option>
-              ))}
-            </select>
+            />
           </label>
           <button
             aria-pressed={query.today}
@@ -1380,11 +1505,20 @@ function BookingTable({
                       Pembayaran
                     </small>
                     <strong
-                      data-outstanding={Number(booking.folioBalanceIdr) > 0.5}
+                      data-outstanding={
+                        !bookingClosed(booking) &&
+                        Number(booking.folioBalanceIdr) > 0.5
+                      }
                     >
                       {balanceSummary(booking)}
                     </strong>
-                    {booking.folioId ? (
+                    {bookingClosed(booking) ? (
+                      <small>
+                        {booking.status === "CANCELLED"
+                          ? "Booking dibatalkan"
+                          : "Booking kedaluwarsa"}
+                      </small>
+                    ) : booking.folioId ? (
                       <small>
                         Total {formatIdr(booking.folioChargeTotalIdr)}
                       </small>
@@ -1664,6 +1798,42 @@ function BookingBill({
       : null,
     revision,
   );
+  if (bookingClosed(booking)) {
+    const paid = Number(booking.verifiedPaymentIdr ?? 0);
+    return (
+      <div className={frontOffice.detailStack}>
+        <h3>Tagihan</h3>
+        <p>
+          {booking.status === "CANCELLED"
+            ? "Booking ini dibatalkan, jadi tidak ada tagihan yang perlu dibayar."
+            : "Batas pembayaran booking ini sudah lewat, jadi tidak ada tagihan yang perlu dibayar."}
+        </p>
+        {paid >= 0.5 ? (
+          <>
+            <dl className={frontOffice.amounts}>
+              <div>
+                <dt>Pembayaran yang sudah diterima</dt>
+                <dd>{formatIdr(paid)}</dd>
+              </div>
+            </dl>
+            <p>
+              Selesaikan pengembalian dana sesuai kebijakan pembatalan, lalu
+              catat di dokumen booking.
+            </p>
+            <div className={frontOffice.actions}>
+              <button
+                className={settings.secondary}
+                onClick={() => onOpen("folio", booking)}
+                type="button"
+              >
+                Kelola dokumen
+              </button>
+            </div>
+          </>
+        ) : null}
+      </div>
+    );
+  }
   if (!booking.folioId) return <p>Tagihan booking belum tersedia.</p>;
   const charges = result?.data?.entries.filter(
     (entry) =>
@@ -1785,9 +1955,7 @@ function BookingPayments({
                 <dt>
                   {payment.paymentCode}
                   <small>
-                    {paymentMethods.find(
-                      (method) => method.value === payment.method,
-                    )?.label ?? human(payment.method)}
+                    {paymentMethodLabel(payment.method)}
                     {" · "}
                     {paymentStatusLabels[payment.status] ??
                       human(payment.status)}
@@ -1839,6 +2007,24 @@ function PaymentRecordForm({
   const [method, setMethod] = useState("BANK_TRANSFER");
   const [paymentInstructionVersionId, setPaymentInstructionVersionId] =
     useState("");
+  const needsDestination = method === "BANK_TRANSFER" || method === "QRIS";
+  const destinations = paymentInstructions.filter((instruction) =>
+    method === "QRIS"
+      ? instruction.method === "QRIS"
+      : instruction.method !== "QRIS",
+  );
+  // One destination of the chosen kind is picked for the staff member; a
+  // choice that belongs to the other method never carries over.
+  const destinationId =
+    destinations.length === 1
+      ? destinations[0].paymentInstructionVersionId
+      : destinations.some(
+            (instruction) =>
+              instruction.paymentInstructionVersionId ===
+              paymentInstructionVersionId,
+          )
+        ? paymentInstructionVersionId
+        : "";
   const [reference, setReference] = useState("");
   const [notes, setNotes] = useState("");
   const pending = useRef(false);
@@ -1862,10 +2048,13 @@ function PaymentRecordForm({
       });
       return;
     }
-    if (method === "BANK_TRANSFER" && !paymentInstructionVersionId) {
+    if (needsDestination && !destinationId) {
       notify({
         tone: "error",
-        message: "Pilih rekening KOOKA yang menerima transfer.",
+        message:
+          method === "QRIS"
+            ? "Pilih QRIS KOOKA yang menerima pembayaran."
+            : "Pilih rekening KOOKA yang menerima transfer.",
       });
       return;
     }
@@ -1877,8 +2066,7 @@ function PaymentRecordForm({
         reservationId: target,
         amountIdr: Number(amount),
         method,
-        paymentInstructionVersionId:
-          method === "BANK_TRANSFER" ? paymentInstructionVersionId : null,
+        paymentInstructionVersionId: needsDestination ? destinationId : null,
         receivedAt: new Date().toISOString(),
         reference: reference || null,
         notes: notes || null,
@@ -1971,20 +2159,40 @@ function PaymentRecordForm({
             value={method}
           />
         </div>
-        {method === "BANK_TRANSFER" ? (
+        {needsDestination ? (
           <div className={styles.fieldGroup}>
-            <span>Rekening penerima</span>
-            <KookaSelect
-              ariaLabel="Rekening KOOKA penerima transfer"
-              onChange={setPaymentInstructionVersionId}
-              options={paymentInstructions.map((instruction) => ({
-                value: instruction.paymentInstructionVersionId,
-                label: instruction.bankName,
-                description: `${instruction.accountHolder} · berakhir ${instruction.accountNumberLast4}`,
-              }))}
-              placeholder="Pilih rekening penerima"
-              value={paymentInstructionVersionId}
-            />
+            <span>{method === "QRIS" ? "QRIS penerima" : "Rekening penerima"}</span>
+            {destinations.length ? (
+              <KookaSelect
+                ariaLabel={
+                  method === "QRIS"
+                    ? "QRIS KOOKA penerima pembayaran"
+                    : "Rekening KOOKA penerima transfer"
+                }
+                onChange={setPaymentInstructionVersionId}
+                options={destinations.map((instruction) => ({
+                  value: instruction.paymentInstructionVersionId,
+                  label:
+                    method === "QRIS"
+                      ? instruction.accountHolder
+                      : instruction.bankName,
+                  description:
+                    method === "QRIS"
+                      ? "QRIS, semua bank dan e-wallet"
+                      : `${instruction.accountHolder}, rekening berakhir ${instruction.accountNumberLast4}`,
+                }))}
+                placeholder={
+                  method === "QRIS" ? "Pilih QRIS" : "Pilih rekening penerima"
+                }
+                value={destinationId}
+              />
+            ) : (
+              <small>
+                {method === "QRIS"
+                  ? "Belum ada QRIS aktif. Tambahkan di Pengaturan → Harga & pembayaran → Metode pembayaran."
+                  : "Belum ada rekening transfer aktif."}
+              </small>
+            )}
           </div>
         ) : null}
         {!booking ? referenceField : null}
@@ -2133,7 +2341,7 @@ function PaymentPanel({
                     {payment.paymentCode} · {payment.bookingCode}
                   </strong>
                   <small>
-                    {payment.bookerName} · {human(payment.method)}
+                    {payment.bookerName} · {paymentMethodLabel(payment.method)}
                   </small>
                 </div>
                 <strong>{formatIdr(payment.amountIdr)}</strong>
@@ -2230,7 +2438,7 @@ function PaymentPanel({
                   </td>
                   <td>{payment.bookerName}</td>
                   <td>{formatIdr(payment.amountIdr)}</td>
-                  <td>{human(payment.method)}</td>
+                  <td>{paymentMethodLabel(payment.method)}</td>
                   <td>
                     <span className={styles.statusPill}>
                       {human(payment.status)}
@@ -2301,19 +2509,14 @@ function StayPanel({
     initialReservationRoomId,
   );
   const [action, setAction] = useState(
-    ["CHECK_IN", "CHECK_OUT", "MARK_NO_SHOW", "RELEASE_NO_SHOW"].includes(
-      initialStayAction,
-    )
+    ["CHECK_OUT", "MARK_NO_SHOW", "RELEASE_NO_SHOW"].includes(initialStayAction)
       ? initialStayAction
-      : "CHECK_IN",
+      : "MARK_DUE_IN",
+  );
+  const [wizardOpen, setWizardOpen] = useState(
+    initialStayAction === "CHECK_IN",
   );
   const [stayReason, setStayReason] = useState("");
-  const [captureReason, setCaptureReason] = useState("");
-  const [captureType, setCaptureType] = useState("IDENTITY_DOCUMENT");
-  const [captureOutcome, setCaptureOutcome] = useState("CAPTURED");
-  const [captureFile, setCaptureFile] = useState<File | null>(null);
-  const [identityType, setIdentityType] = useState("KTP");
-  const [identityNumber, setIdentityNumber] = useState("");
   const [allocationRoomUnitId, setAllocationRoomUnitId] = useState("");
   const [allocationReason, setAllocationReason] = useState("");
   const [moveRoomUnitId, setMoveRoomUnitId] = useState("");
@@ -2354,6 +2557,11 @@ function StayPanel({
     moveEffectiveOn,
     selected?.room.checkoutDate,
   );
+  const canStartCheckIn =
+    Boolean(selected) &&
+    ["", "NOT_STARTED", "DUE_IN", "NO_SHOW"].includes(
+      selected?.room.stayStatus ?? "",
+    );
   async function transition(event: React.FormEvent) {
     event.preventDefault();
     if (!selectedRoomStayId) return;
@@ -2361,7 +2569,10 @@ function StayPanel({
       await mutate("/api/staff/stays", {
         action,
         roomStayId: selectedRoomStayId,
-        reason: stayReason,
+        reason: reasonOrDefault(
+          stayReason,
+          `${stayActionLabels[action] ?? "Perubahan status"} oleh Front Office`,
+        ),
         overrideReadiness: false,
         departureOutcome: action === "CHECK_OUT" ? "CLEARED" : undefined,
       });
@@ -2378,58 +2589,6 @@ function StayPanel({
       });
     }
   }
-  async function capture(event: React.FormEvent) {
-    event.preventDefault();
-    if (!selected) return;
-    try {
-      let fileId: string | undefined;
-      if (captureOutcome === "CAPTURED") {
-        if (!captureFile)
-          throw new Error("Ambil foto atau tanda tangan terlebih dahulu.");
-        const form = new FormData();
-        form.set("file", captureFile);
-        form.set("purpose", captureType);
-        const upload = await fetch("/api/staff/checkin-files", {
-          method: "POST",
-          body: form,
-        });
-        const uploaded = (await upload.json()) as {
-          fileId?: string;
-          error?: { message?: string };
-        };
-        if (!upload.ok || !uploaded.fileId)
-          throw new Error(uploaded.error?.message ?? "File gagal disimpan.");
-        fileId = uploaded.fileId;
-      }
-      await mutate("/api/staff/stays", {
-        action: "CAPTURE_CHECKIN",
-        roomStayId: selectedRoomStayId || undefined,
-        reservationRoomId: selected.room.reservationRoomId,
-        captureType,
-        outcome: captureOutcome,
-        fileId,
-        reason: captureReason || undefined,
-        identity:
-          captureType === "IDENTITY_DOCUMENT" && captureOutcome === "CAPTURED"
-            ? { type: identityType, number: identityNumber }
-            : undefined,
-      });
-      setNotice({
-        tone: "success",
-        message:
-          captureOutcome === "CAPTURED"
-            ? "Data registrasi tamu tersimpan secara privat."
-            : "Pilihan opsional tamu sudah dicatat.",
-      });
-      await onChanged();
-    } catch (error) {
-      setNotice({
-        tone: "error",
-        message:
-          error instanceof Error ? error.message : "Registrasi gagal disimpan.",
-      });
-    }
-  }
   async function move(event: React.FormEvent) {
     event.preventDefault();
     if (!selectedRoomStayId) return;
@@ -2439,7 +2598,7 @@ function StayPanel({
         roomStayId: selectedRoomStayId,
         toRoomUnitId: moveRoomUnitId,
         effectiveOn: moveEffectiveOn,
-        reason: moveReason,
+        reason: reasonOrDefault(moveReason, "Pindah kamar oleh Front Office"),
         priceTreatment,
         priceAdjustmentIdr: Number(adjustment),
         incidentalNoCharge: priceTreatment === "NO_CHANGE",
@@ -2463,7 +2622,10 @@ function StayPanel({
         action: "ASSIGN",
         reservationRoomId: selected.room.reservationRoomId,
         roomUnitId: allocationRoomUnitId,
-        reason: allocationReason,
+        reason: reasonOrDefault(
+          allocationReason,
+          "Alokasi nomor kamar oleh Front Office",
+        ),
       });
       setNotice({
         tone: "success",
@@ -2487,7 +2649,7 @@ function StayPanel({
         blockType: "MAINTENANCE",
         startsOn: blockStartsOn,
         endsOn: blockEndsOn,
-        reason: maintenanceReason,
+        reason: reasonOrDefault(maintenanceReason, "Maintenance kamar"),
       });
       setBlockDialogOpen(false);
       setNotice({
@@ -2523,7 +2685,7 @@ function StayPanel({
                     nextStay?.room.stayStatus ?? "",
                   )
                     ? "CHECK_OUT"
-                    : "CHECK_IN",
+                    : "MARK_DUE_IN",
                 );
                 setAllocationRoomUnitId("");
                 setAllocationReason("");
@@ -2590,12 +2752,26 @@ function StayPanel({
                 </span>
               </div>
             ) : null}
+            {canStartCheckIn ? (
+              <button
+                className={styles.primaryButton}
+                onClick={() => setWizardOpen(true)}
+                type="button"
+              >
+                Mulai check-in
+              </button>
+            ) : selected ? (
+              <small className={styles.formHint}>
+                Tamu ini sudah check-in. Gunakan Checkout & no-show atau Pindah
+                kamar di bawah.
+              </small>
+            ) : null}
           </div>
         </div>
       </section>
       <section className={styles.formCard} id="stay-transition" tabIndex={-1}>
         <div className={styles.panelHeader}>
-          <h2>Check-in, checkout & no-show</h2>
+          <h2>Checkout & no-show</h2>
         </div>
         <form className={styles.staffForm} onSubmit={transition}>
           <div className={styles.fieldGroup}>
@@ -2605,7 +2781,6 @@ function StayPanel({
               onChange={setAction}
               options={[
                 { value: "MARK_DUE_IN", label: "Tandai due-in" },
-                { value: "CHECK_IN", label: "Check-in" },
                 { value: "MARK_DUE_OUT", label: "Tandai due-out" },
                 { value: "CHECK_OUT", label: "Checkout" },
                 {
@@ -2620,10 +2795,8 @@ function StayPanel({
             />
           </div>
           <label>
-            Alasan / catatan
+            Alasan / catatan (opsional)
             <textarea
-              required
-              minLength={3}
               value={stayReason}
               onChange={(event) => setStayReason(event.target.value)}
             />
@@ -2633,7 +2806,6 @@ function StayPanel({
             disabled={
               !selectedRoomStayId ||
               !selected?.room.roomUnitId ||
-              stayReason.trim().length < 3 ||
               (action === "CHECK_OUT" &&
                 Math.abs(Number(selected?.booking.folioBalanceIdr ?? 0)) >= 0.5)
             }
@@ -2699,105 +2871,10 @@ function StayPanel({
             disimpan.
           </p>
         ) : null}
-        <form className={styles.staffForm} onSubmit={capture}>
-          <div className={styles.formGrid}>
-            <div className={styles.fieldGroup}>
-              <span>Jenis data</span>
-              <KookaSelect
-                ariaLabel="Jenis data registrasi"
-                onChange={(value) => {
-                  setCaptureType(value);
-                  setCaptureFile(null);
-                }}
-                options={[
-                  { value: "IDENTITY_DOCUMENT", label: "KTP / identitas" },
-                  { value: "GUEST_PHOTO", label: "Foto tamu" },
-                  { value: "SIGNATURE", label: "Tanda tangan" },
-                ]}
-                value={captureType}
-              />
-            </div>
-            <div className={styles.fieldGroup}>
-              <span>Hasil</span>
-              <KookaSelect
-                ariaLabel="Hasil pengambilan data"
-                onChange={setCaptureOutcome}
-                options={[
-                  { value: "CAPTURED", label: "Diambil" },
-                  { value: "DECLINED", label: "Tamu menolak" },
-                  { value: "SKIPPED", label: "Dilewati" },
-                  { value: "FAILED", label: "Gagal diambil" },
-                ]}
-                value={captureOutcome}
-              />
-            </div>
-          </div>
-          {captureOutcome === "CAPTURED" && captureType === "SIGNATURE" ? (
-            <SignaturePad onChange={setCaptureFile} />
-          ) : null}
-          {captureOutcome === "CAPTURED" && captureType !== "SIGNATURE" ? (
-            <>
-              <FileField
-                accept="image/jpeg,image/png"
-                capture="environment"
-                file={captureFile}
-                helper="JPEG atau PNG · kamera perangkat dapat digunakan"
-                label={
-                  captureType === "IDENTITY_DOCUMENT"
-                    ? "Foto identitas"
-                    : "Ambil foto tamu"
-                }
-                onChange={setCaptureFile}
-              />
-              {captureType === "IDENTITY_DOCUMENT" ? (
-                <div className={styles.formGrid}>
-                  <label>
-                    Jenis identitas
-                    <input
-                      value={identityType}
-                      onChange={(event) => setIdentityType(event.target.value)}
-                    />
-                  </label>
-                  <label>
-                    Nomor identitas
-                    <input
-                      required
-                      value={identityNumber}
-                      onChange={(event) =>
-                        setIdentityNumber(event.target.value)
-                      }
-                    />
-                  </label>
-                </div>
-              ) : null}
-            </>
-          ) : null}
-          {captureOutcome !== "CAPTURED" ? (
-            <label>
-              Alasan / catatan
-              <textarea
-                required
-                minLength={3}
-                value={captureReason}
-                onChange={(event) => setCaptureReason(event.target.value)}
-              />
-            </label>
-          ) : null}
-          <button
-            className={styles.primaryButton}
-            disabled={
-              !selected ||
-              (captureOutcome === "CAPTURED" &&
-                (!captureFile ||
-                  (captureType === "IDENTITY_DOCUMENT" &&
-                    identityNumber.trim().length < 3))) ||
-              (captureOutcome !== "CAPTURED" && captureReason.trim().length < 3)
-            }
-            type="submit"
-          >
-            Simpan registrasi
-          </button>
-        </form>
+        <p className={styles.registrationHint}>
+          Foto identitas, foto tamu, dan tanda tangan diambil lewat tombol
+          Mulai check-in.
+        </p>
       </section>
       <section
         className={`${styles.formCard} ${styles.allocationCard}`}
@@ -2862,11 +2939,9 @@ function StayPanel({
               />
             </div>
             <label>
-              Alasan alokasi
+              Alasan alokasi (opsional)
               <textarea
-                minLength={3}
                 placeholder="Contoh: Persiapan kedatangan tamu"
-                required
                 value={allocationReason}
                 onChange={(event) => setAllocationReason(event.target.value)}
               />
@@ -2874,7 +2949,7 @@ function StayPanel({
             <button
               className={styles.primaryButton}
               disabled={
-                !allocationRoomUnitId || allocationReason.trim().length < 3
+                !allocationRoomUnitId
               }
               type="submit"
             >
@@ -2952,10 +3027,8 @@ function StayPanel({
               ) : null}
             </div>
             <label>
-              Alasan pindah kamar
+              Alasan pindah kamar (opsional)
               <textarea
-                minLength={3}
-                required
                 value={moveReason}
                 onChange={(event) => setMoveReason(event.target.value)}
               />
@@ -2964,8 +3037,7 @@ function StayPanel({
               className={styles.primaryButton}
               disabled={
                 !selectedRoomStayId ||
-                !moveRoomUnitId ||
-                moveReason.trim().length < 3
+                !moveRoomUnitId
               }
               type="submit"
             >
@@ -2999,10 +3071,8 @@ function StayPanel({
             />
           </div>
           <label>
-            Alasan maintenance
+            Alasan maintenance (opsional)
             <textarea
-              minLength={3}
-              required
               value={maintenanceReason}
               onChange={(event) => setMaintenanceReason(event.target.value)}
             />
@@ -3010,7 +3080,7 @@ function StayPanel({
           <button
             className={styles.secondaryButton}
             disabled={
-              !maintenanceRoomUnitId || maintenanceReason.trim().length < 3
+              !maintenanceRoomUnitId
             }
             onClick={() => {
               const today = toJakartaDateString();
@@ -3026,9 +3096,7 @@ function StayPanel({
       </section>
       <ActionDialog
         confirmDisabled={
-          !maintenanceRoomUnitId ||
-          maintenanceReason.trim().length < 3 ||
-          blockEndsOn <= blockStartsOn
+          !maintenanceRoomUnitId || blockEndsOn <= blockStartsOn
         }
         confirmLabel="Blokir kamar"
         description="Kamar tidak akan tersedia untuk alokasi selama periode maintenance ini."
@@ -3060,6 +3128,32 @@ function StayPanel({
           </div>
         </div>
       </ActionDialog>
+      {wizardOpen && canStartCheckIn && selected ? (
+        <CheckInWizard
+          adults={selected.room.adults}
+          allocatedUnit={selectedRoomUnit ?? null}
+          availableUnits={allocationRooms}
+          balanceIdr={Number(selected.booking.folioBalanceIdr ?? 0)}
+          bookingCode={selected.booking.bookingCode}
+          capturedTypes={(selected.room.registrationItems ?? [])
+            .filter((item) => item.outcome === "CAPTURED")
+            .map((item) => item.captureType)}
+          checkInDate={selected.room.checkInDate}
+          checkoutDate={selected.room.checkoutDate}
+          childCount={selected.room.children}
+          guestName={selected.booking.bookerName}
+          key={selected.room.reservationRoomId}
+          mutate={mutate}
+          onClose={() => setWizardOpen(false)}
+          onCompleted={async (message) => {
+            setNotice({ tone: "success", message });
+            await onChanged();
+          }}
+          reservationRoomId={selected.room.reservationRoomId}
+          roomStayId={selected.room.roomStayId}
+          roomTypeName={selectedRoomType?.nameId ?? "Kamar"}
+        />
+      ) : null}
     </div>
   );
 }

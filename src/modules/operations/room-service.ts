@@ -73,6 +73,9 @@ export async function getRoomBoard(params: {
     stayStatus: string | null;
     bookingCode: string | null;
     guestName: string | null;
+    departureAt: Date | null;
+    otherOccupantGuestName: string | null;
+    otherOccupantBookingCode: string | null;
     nextArrivalAt: Date | null;
     nextArrivalBookingCode: string | null;
     nextArrivalGuestName: string | null;
@@ -92,6 +95,9 @@ export async function getRoomBoard(params: {
       current_assignment.stay_status as "stayStatus",
       current_assignment.booking_code as "bookingCode",
       current_assignment.guest_name as "guestName",
+      current_assignment.planned_departure_at as "departureAt",
+      other_occupant.guest_name as "otherOccupantGuestName",
+      other_occupant.booking_code as "otherOccupantBookingCode",
       next_arrival.planned_arrival_at as "nextArrivalAt",
       next_arrival.booking_code as "nextArrivalBookingCode",
       next_arrival.guest_name as "nextArrivalGuestName",
@@ -119,6 +125,7 @@ export async function getRoomBoard(params: {
     ) room_type_version on true
     left join lateral (
       select a.id, a.room_stay_id, st.status as stay_status,
+             st.planned_departure_at,
              r.booking_code, coalesce(g.full_name, r.booker_name) as guest_name
       from room_assignments a
       join room_stays st on st.id = a.room_stay_id
@@ -132,8 +139,27 @@ export async function getRoomBoard(params: {
         and r.status = 'CONFIRMED'
         and a.effective_from <= ${at}
         and (a.effective_to is null or a.effective_to > ${at})
-      order by a.effective_from desc limit 1
+      -- The guest who has been in the room longest is the one physically
+      -- there and the next to check out.
+      order by a.effective_from asc, st.planned_departure_at asc limit 1
     ) current_assignment on true
+    left join lateral (
+      select r.booking_code, coalesce(g.full_name, r.booker_name) as guest_name
+      from room_assignments a
+      join room_stays st on st.id = a.room_stay_id
+      join reservation_rooms rr on rr.id = st.reservation_room_id
+      join reservations r on r.id = rr.reservation_id
+      left join guests g on g.id = st.lead_guest_id
+      where a.room_unit_id = u.id
+        and a.id <> current_assignment.id
+        and a.status = 'ACTIVE'
+        and st.status in ('IN_HOUSE', 'DUE_OUT')
+        and rr.line_status = 'ACTIVE'
+        and r.status = 'CONFIRMED'
+        and a.effective_from <= ${at}
+        and (a.effective_to is null or a.effective_to > ${at})
+      order by a.effective_from asc limit 1
+    ) other_occupant on true
     left join lateral (
       select st.planned_arrival_at,
              r.booking_code,
@@ -164,6 +190,12 @@ export async function getRoomBoard(params: {
       bookingCode: sharedDisplay
         ? (room.bookingCode?.slice(-4) ?? null)
         : room.bookingCode,
+      otherOccupantGuestName: sharedDisplay
+        ? maskGuestName(room.otherOccupantGuestName)
+        : room.otherOccupantGuestName,
+      otherOccupantBookingCode: sharedDisplay
+        ? (room.otherOccupantBookingCode?.slice(-4) ?? null)
+        : room.otherOccupantBookingCode,
       nextArrivalGuestName: sharedDisplay
         ? maskGuestName(room.nextArrivalGuestName)
         : room.nextArrivalGuestName,

@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, useTransition, type FormEvent } from "reac
 import { fnbStockMaximum, fnbStockReceiptLimit, type FnbStockUnit } from "../../../src/modules/commerce/fnb-stock";
 import type { getMenuStockHistory, getTrackedMenuStock } from "../../../src/modules/commerce/menu-stock-service";
 import styles from "../settings-workspace.module.css";
+import StaffNotice, { type StaffNoticeMessage } from "./StaffNotice";
 import { key, post } from "./admin-workspace-data";
 
 type StockItem = Awaited<ReturnType<typeof getTrackedMenuStock>>[number];
@@ -51,6 +52,7 @@ export default function StockWorkspace({
   const [saving, setSaving] = useState(false);
   const inFlight = useRef(false);
   const [notice, setNotice] = useState<{ error?: boolean; message: string }>();
+  const [success, setSuccess] = useState<StaffNoticeMessage>(null);
   const request = useRef<{ payload: string; key: string } | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
@@ -87,7 +89,8 @@ export default function StockWorkspace({
       const result = await post("/api/staff/admin/menu", change, "POST", token);
       request.current = null;
       setSelection((current) => ({ ...current, mode: "history" }));
-      setNotice({
+      setSuccess({
+        tone: "success",
         message: `${change.action === "ADD_STOCK" ? "Stok ditambah" : "Stok dikoreksi"}. Jumlah sekarang ${number.format(Number(result.quantity))} ${result.unit}.`,
       });
     } catch (error) {
@@ -104,13 +107,14 @@ export default function StockWorkspace({
 
   return (
     <div className={styles.workspace}>
+      <StaffNotice notice={success} onDismiss={() => setSuccess(null)} />
       <header className={`${styles.heading} ${styles.stockWorkspaceHeader}`}>
         <div><h2>Stok F&amp;B</h2><p>Kelola stok masuk, koreksi jumlah fisik, dan lihat riwayat perubahan.</p></div>
         <button className={styles.secondary} disabled={busy} onClick={() => refresh(() => router.refresh())} type="button">
           {refreshing ? "Memuat…" : "Perbarui data"}
         </button>
       </header>
-      {notice && !pane ? <p className={styles.stockError} role={notice.error ? "alert" : "status"}>{notice.message}</p> : null}
+      {notice && !pane ? <p className={styles.feedback} data-tone={notice.error ? "error" : "success"} role={notice.error ? "alert" : "status"}>{notice.message}</p> : null}
       <div className={styles.columns} data-editor={Boolean(pane)}>
         <section className={styles.listPanel} aria-label="Daftar stok">
           <div className={styles.listHeader}>
@@ -186,7 +190,7 @@ export default function StockWorkspace({
               </div>
             ) : null}
             {notice ? (
-              <p className={`${styles.stockFeedback} ${notice.error ? styles.stockError : ""}`} role={notice.error ? "alert" : "status"}>{notice.message}</p>
+              <p className={`${styles.feedback} ${styles.stockFeedback}`} data-tone={notice.error ? "error" : "success"} role={notice.error ? "alert" : "status"}>{notice.message}</p>
             ) : null}
             {mode === "history" ? (
               <StockHistory itemId={pane.id} key={pane.id} />

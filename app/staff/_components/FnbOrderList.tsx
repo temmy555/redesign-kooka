@@ -11,21 +11,6 @@ import type { PaginationMeta } from "../../../src/platform/pagination";
 import pos from "../fnb-pos.module.css";
 import PaginationControls from "./PaginationControls";
 
-const statusLabels = {
-  ENTERED: "Baru",
-  PREPARING: "Diproses",
-  SERVED: "Disajikan",
-  CANCELLED: "Dibatalkan",
-} as const;
-
-export type PosStatus = "PREPARING" | "SERVED";
-
-function displayStatus(status: string): keyof typeof statusLabels {
-  if (status === "ENTERED" || status === "CANCELLED") return status;
-  if (status === "SERVED" || status === "COMPLETED") return "SERVED";
-  return "PREPARING";
-}
-
 export function paymentState(order: FoodOrderListItem) {
   const paid = Number(order.paidAmountIdr);
   const total = Number(order.orderTotalIdr);
@@ -79,7 +64,6 @@ export default function FnbOrderList({
   status,
   busy,
   canManageCharge,
-  onStatus,
   onDetails,
   onPay,
   onPrint,
@@ -92,7 +76,6 @@ export default function FnbOrderList({
   status: string;
   busy: boolean;
   canManageCharge: boolean;
-  onStatus: (order: FoodOrderListItem, status: PosStatus) => void;
   onDetails: (order: FoodOrderListItem) => void;
   onPay: (order: FoodOrderListItem) => void;
   onPrint: (orderId: string) => void;
@@ -150,15 +133,12 @@ export default function FnbOrderList({
       </nav>
       <div className={pos.orderLabels} aria-hidden="true">
         <span>Pesanan</span>
-        <span>Status order</span>
         <span>Pembayaran</span>
         <span>Total</span>
       </div>
       {orders.length ? (
         orders.map((order) => {
-          const current = displayStatus(order.status);
           const settlement = paymentState(order);
-          const editable = current === "ENTERED" || current === "PREPARING";
           const count = order.items.reduce(
             (sum, line) => sum + Number(line.quantity),
             0,
@@ -187,34 +167,6 @@ export default function FnbOrderList({
                 {order.createdAt ? (
                   <small>{dateFormat.format(new Date(order.createdAt))}</small>
                 ) : null}
-              </div>
-              <div>
-                <span className={pos.orderMobileLabel}>Status order</span>
-                {editable ? (
-                  <select
-                    aria-label={`Status order ${order.orderCode}`}
-                    className={pos.orderStatus}
-                    disabled={busy}
-                    value={current}
-                    onChange={(event) => {
-                      const next = event.target.value;
-                      if (next === "PREPARING" || next === "SERVED")
-                        onStatus(order, next);
-                    }}
-                  >
-                    {current === "ENTERED" ? (
-                      <option value="ENTERED" disabled>
-                        Baru
-                      </option>
-                    ) : null}
-                    <option value="PREPARING">Diproses</option>
-                    <option value="SERVED">Disajikan</option>
-                  </select>
-                ) : (
-                  <span className={pos.orderStatusText}>
-                    {statusLabels[current]}
-                  </span>
-                )}
               </div>
               <div>
                 <span className={pos.orderMobileLabel}>Pembayaran</span>

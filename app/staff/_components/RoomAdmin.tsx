@@ -9,7 +9,8 @@ import {
   type ReactNode,
 } from "react";
 
-import { ActionDialog } from "./FormControls";
+import { ActionDialog, KookaSelect } from "./FormControls";
+import StaffNotice from "./StaffNotice";
 import {
   human,
   internalCode,
@@ -463,7 +464,11 @@ function RoomSettingsPane({
       hidden={!active}
       id={id}
     >
-      {feedback && !archive ? (
+      <StaffNotice
+        notice={feedback?.tone === "success" ? feedback : null}
+        onDismiss={() => setFeedback(null)}
+      />
+      {feedback?.tone === "error" && !archive ? (
         <p
           className={styles.feedback}
           data-tone={feedback.tone}
@@ -839,17 +844,16 @@ function UnitEditor({
         </label>
         <label>
           <span>{item ? "Jenis kamar baru" : "Jenis kamar"}</span>
-          <select name="roomTypeId" defaultValue={currentType} required>
-            <option value="">Pilih jenis kamar</option>
-            {activeTypes.map((type) => (
-              <option
-                key={String(type.roomTypeId)}
-                value={String(type.roomTypeId)}
-              >
-                {String(type.nameId ?? type.code)}
-              </option>
-            ))}
-          </select>
+          <KookaSelect
+            defaultValue={currentType}
+            name="roomTypeId"
+            options={activeTypes.map((type) => ({
+              value: String(type.roomTypeId),
+              label: String(type.nameId ?? type.code),
+            }))}
+            placeholder="Pilih jenis kamar"
+            required
+          />
         </label>
         {!activeTypes.length ? (
           <p className={styles.hint}>

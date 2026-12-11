@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   searchAvailability: vi.fn(),
   createBookingQuote: vi.fn(),
   getPublicCheckoutPolicies: vi.fn(),
+  getPublicPaymentMethods: vi.fn(async () => ["BANK_TRANSFER"]),
   createReservation: vi.fn(),
   cancelReservation: vi.fn(),
   createCustomerLookupSession: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock("../../src/modules/booking/quote-service", () => ({
 }));
 vi.mock("../../src/modules/booking/public-checkout", () => ({
   getPublicCheckoutPolicies: mocks.getPublicCheckoutPolicies,
+  getPublicPaymentMethods: mocks.getPublicPaymentMethods,
 }));
 vi.mock("../../src/modules/booking/reservation-service", () => ({
   createReservation: mocks.createReservation,

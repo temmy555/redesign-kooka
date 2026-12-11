@@ -32,6 +32,8 @@ export async function resolveActivePaymentInstructions(
       accountNumberCiphertext:
         paymentInstructionVersions.accountNumberCiphertext,
       accountNumberLast4: paymentInstructionVersions.accountNumberLast4,
+      method: paymentInstructionVersions.method,
+      qrisNmid: paymentInstructionVersions.qrisNmid,
       instructionId: paymentInstructionVersions.instructionId,
       instructionEn: paymentInstructionVersions.instructionEn,
       effectiveFrom: paymentInstructionVersions.effectiveFrom,
@@ -71,6 +73,51 @@ export async function resolveActivePaymentInstructions(
   return [...new Map(rows.map((row) => [row.instructionSetId, row])).values()];
 }
 
+export type PublicPaymentMethod = "BANK_TRANSFER" | "QRIS";
+
+/**
+ * Guest-facing shape shared by booking confirmation and booking lookup. A
+ * QRIS entry carries its image URL instead of an account number.
+ */
+export function toPublicPaymentInstruction(
+  instruction: {
+    id: string;
+    bankName: string;
+    accountHolder: string;
+    accountNumberCiphertext: string;
+    accountNumberLast4: string;
+    method: string | null;
+    qrisNmid: string | null;
+    instructionId: string;
+    instructionEn: string;
+  },
+  language: "id" | "en",
+  decrypt: (ciphertext: string) => string,
+) {
+  const method: PublicPaymentMethod =
+    instruction.method === "QRIS" ? "QRIS" : "BANK_TRANSFER";
+  return {
+    paymentInstructionVersionId: instruction.id,
+    method,
+    bankName: instruction.bankName,
+    accountHolder: instruction.accountHolder,
+    accountNumber:
+      method === "QRIS" ? "" : decrypt(instruction.accountNumberCiphertext),
+    accountNumberLast4: instruction.accountNumberLast4,
+    qrisNmid: method === "QRIS" ? instruction.qrisNmid : null,
+    qrisImageUrl:
+      method === "QRIS" ? `/api/booking/payment-qris/${instruction.id}` : null,
+    instruction: tidyInstruction(
+      language === "en" ? instruction.instructionEn : instruction.instructionId,
+    ),
+  };
+}
+
+/** Older records end the holder name with a dot, producing "SANCTUARY..". */
+function tidyInstruction(text: string) {
+  return text.replace(/(?<!\.)\.{2}(?!\.)/gu, ".").replace(/\s+/gu, " ").trim();
+}
+
 export function publicPaymentInstruction(
   instruction: Awaited<
     ReturnType<typeof resolveActivePaymentInstructions>
@@ -78,13 +125,5 @@ export function publicPaymentInstruction(
   language: "id" | "en",
   decrypt: (ciphertext: string) => string,
 ) {
-  return {
-    paymentInstructionVersionId: instruction.id,
-    bankName: instruction.bankName,
-    accountHolder: instruction.accountHolder,
-    accountNumber: decrypt(instruction.accountNumberCiphertext),
-    accountNumberLast4: instruction.accountNumberLast4,
-    instruction:
-      language === "en" ? instruction.instructionEn : instruction.instructionId,
-  };
+  return toPublicPaymentInstruction(instruction, language, decrypt);
 }

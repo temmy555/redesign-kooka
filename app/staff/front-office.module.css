@@ -67,6 +67,12 @@
 
 .list {
   container: booking-list / inline-size;
+  display: flex;
+  flex-direction: column;
+}
+
+.list > :last-child {
+  margin-top: auto;
 }
 
 .filters {

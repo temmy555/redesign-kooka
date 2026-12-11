@@ -6,6 +6,7 @@ import { getDatabase } from "../../db";
 import {
   ratePlans,
   ratePlanVersions,
+  rateRules,
   roomUnitNightClaims,
   roomTypes,
   roomTypeVersions,
@@ -114,6 +115,7 @@ export async function getFrontOfficeCatalog(params: {
       .select({
         masterId: ratePlans.id,
         ratePlanId: ratePlans.id,
+        versionId: ratePlanVersions.id,
         code: ratePlans.code,
         nameId: ratePlanVersions.nameId,
         nameEn: ratePlanVersions.nameEn,
@@ -156,6 +158,28 @@ export async function getFrontOfficeCatalog(params: {
     resolveActivePaymentInstructions(db, params.propertyId),
   ]);
 
+  // Each rate plan prices specific room types; the manual booking form uses
+  // this to pick the right plan per room instead of one plan for all rooms.
+  const currentRatePlans = firstVersionByMaster(ratePlanRows);
+  const versionIds = currentRatePlans
+    .map((plan) => plan.versionId)
+    .filter((versionId): versionId is string => Boolean(versionId));
+  const ruleRows = versionIds.length
+    ? await db
+        .select({
+          ratePlanVersionId: rateRules.ratePlanVersionId,
+          roomTypeId: rateRules.roomTypeId,
+        })
+        .from(rateRules)
+        .where(inArray(rateRules.ratePlanVersionId, versionIds))
+    : [];
+  const roomTypesByVersion = new Map<string, Set<string>>();
+  for (const rule of ruleRows) {
+    const set = roomTypesByVersion.get(rule.ratePlanVersionId) ?? new Set();
+    set.add(rule.roomTypeId);
+    roomTypesByVersion.set(rule.ratePlanVersionId, set);
+  }
+
   const unavailableDatesByRoom = new Map<string, string[]>();
   for (const claim of roomUnitClaimRows) {
     const dates = unavailableDatesByRoom.get(claim.roomUnitId) ?? [];
@@ -169,9 +193,13 @@ export async function getFrontOfficeCatalog(params: {
       ...room,
       unavailableDates: unavailableDatesByRoom.get(room.id) ?? [],
     })),
-    ratePlans: firstVersionByMaster(ratePlanRows),
+    ratePlans: currentRatePlans.map(({ versionId, ...plan }) => ({
+      ...plan,
+      roomTypeIds: [...(roomTypesByVersion.get(versionId) ?? [])],
+    })),
     paymentInstructions: paymentInstructionRows.map((instruction) => ({
       paymentInstructionVersionId: instruction.id,
+      method: instruction.method === "QRIS" ? "QRIS" : "BANK_TRANSFER",
       bankName: instruction.bankName,
       accountHolder: instruction.accountHolder,
       accountNumberLast4: instruction.accountNumberLast4,

@@ -136,6 +136,7 @@ export async function transitionStay(params: {
           effectiveFrom: roomAssignments.effectiveFrom,
           housekeepingStatus: roomUnitStates.housekeepingStatus,
           serviceabilityStatus: roomUnitStates.serviceabilityStatus,
+          occupancyStatus: roomUnitStates.occupancyStatus,
         })
         .from(roomAssignments)
         .leftJoin(
@@ -198,6 +199,13 @@ export async function transitionStay(params: {
           throw new AppError(
             "CONFLICT",
             "Assign a physical room before check-in",
+          );
+        // A readiness override covers housekeeping, never a room that still
+        // has a guest in it: the previous stay must check out first.
+        if (assignment.occupancyStatus === "OCCUPIED")
+          throw new AppError(
+            "CONFLICT",
+            "Kamar ini masih ditempati tamu sebelumnya. Lakukan checkout tamu tersebut terlebih dahulu atau pindahkan booking ke kamar lain.",
           );
         const ready =
           assignment.serviceabilityStatus === "IN_SERVICE" &&

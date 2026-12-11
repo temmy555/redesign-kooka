@@ -41,7 +41,11 @@ vi.mock("../../src/platform/authorization", () => ({
   requirePermission,
 }));
 vi.mock("../../src/platform/auth", () => ({
+  getAuth: vi.fn(),
   getStaffProvisioningAuth: () => ({ api: { signUpEmail } }),
+}));
+vi.mock("../../src/platform/security-events", () => ({
+  recordSecurityEvent: vi.fn(),
 }));
 vi.mock("../../src/db", () => ({
   getDatabase: () => ({

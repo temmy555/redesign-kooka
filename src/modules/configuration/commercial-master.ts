@@ -21,6 +21,7 @@ import {
   roomTypes,
   taxProfiles,
   taxProfileVersions,
+  storedFiles,
 } from "../../db/schema";
 import { recordAuditEvent } from "../../platform/audit";
 import { requirePermission } from "../../platform/authorization";
@@ -132,6 +133,9 @@ export async function getCommercialMasterOverview(params: {
         bankName: paymentInstructionVersions.bankName,
         accountHolder: paymentInstructionVersions.accountHolder,
         accountNumberLast4: paymentInstructionVersions.accountNumberLast4,
+        method: paymentInstructionVersions.method,
+        qrisNmid: paymentInstructionVersions.qrisNmid,
+        qrisFileId: paymentInstructionVersions.qrisFileId,
         currency: paymentInstructionVersions.currency,
         effectiveFrom: paymentInstructionVersions.effectiveFrom,
         effectiveTo: paymentInstructionVersions.effectiveTo,
@@ -669,9 +673,12 @@ export async function createPaymentInstructionDraft(params: {
   instructionSetId?: string;
   code: string;
   name: string;
+  method?: "BANK_TRANSFER" | "QRIS";
   bankName: string;
   accountHolder: string;
-  accountNumber: string;
+  accountNumber?: string;
+  qrisFileId?: string;
+  qrisNmid?: string | null;
   instructionId: string;
   instructionEn: string;
   effectiveFrom: Date;
@@ -685,16 +692,55 @@ export async function createPaymentInstructionDraft(params: {
   );
   const reason = checkedReason(params.reason);
   assertEffectivePeriod(params.effectiveFrom, params.effectiveTo);
-  const normalizedAccount = params.accountNumber.replace(/[\s-]+/gu, "");
+  const method = params.method ?? "BANK_TRANSFER";
+  const qrisNmid =
+    method === "QRIS"
+      ? (params.qrisNmid ?? "").replace(/\s+/gu, "").toUpperCase() || null
+      : null;
+  if (qrisNmid && !/^[A-Z0-9]{4,40}$/u.test(qrisNmid)) {
+    throw new AppError(
+      "VALIDATION_ERROR",
+      "NMID must contain 4-40 letters or digits",
+    );
+  }
+  const normalizedAccount =
+    method === "QRIS"
+      ? (qrisNmid ?? "QRIS")
+      : (params.accountNumber ?? "").replace(/[\s-]+/gu, "");
   if (normalizedAccount.length < 4 || normalizedAccount.length > 40) {
     throw new AppError(
       "VALIDATION_ERROR",
       "Account number must contain 4-40 characters",
     );
   }
+  if (method === "QRIS" && !params.qrisFileId) {
+    throw new AppError("VALIDATION_ERROR", "QRIS image is required");
+  }
   const encryptedAccount = encryptSensitiveValue(normalizedAccount);
   const last4 = normalizedAccount.slice(-4);
   return getDatabase().transaction(async (tx) => {
+    if (method === "QRIS") {
+      const [file] = await tx
+        .select({
+          id: storedFiles.id,
+          propertyId: storedFiles.propertyId,
+          purpose: storedFiles.purpose,
+          scanStatus: storedFiles.scanStatus,
+          purgedAt: storedFiles.purgedAt,
+        })
+        .from(storedFiles)
+        .where(eq(storedFiles.id, params.qrisFileId as string))
+        .limit(1);
+      if (
+        !file ||
+        file.propertyId !== params.propertyId ||
+        file.purpose !== "PAYMENT_QRIS" ||
+        file.scanStatus !== "CLEAN" ||
+        file.purgedAt
+      ) {
+        throw new AppError("VALIDATION_ERROR", "QRIS image is not valid");
+      }
+    }
     let instructionSetId = params.instructionSetId;
     if (!instructionSetId) {
       const [createdSet] = await tx
@@ -742,6 +788,9 @@ export async function createPaymentInstructionDraft(params: {
         accountHolder: params.accountHolder.trim(),
         accountNumberCiphertext: encryptedAccount,
         accountNumberLast4: last4,
+        method,
+        qrisFileId: method === "QRIS" ? (params.qrisFileId ?? null) : null,
+        qrisNmid,
         currency: "IDR",
         instructionId: params.instructionId,
         instructionEn: params.instructionEn,
@@ -766,6 +815,7 @@ export async function createPaymentInstructionDraft(params: {
           instructionSetId,
           versionNumber,
           bankName: params.bankName,
+          method,
           accountNumberLast4: last4,
           currency: "IDR",
         },

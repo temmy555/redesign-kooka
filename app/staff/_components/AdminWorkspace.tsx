@@ -19,6 +19,8 @@ import {
 } from "./FormControls";
 import AttendanceLocationAdmin from "./AttendanceLocationAdmin";
 import StaffNotice from "./StaffNotice";
+import RoleAccessAdmin from "./RoleAccessAdmin";
+import PaymentQrisField, { type QrisReadState } from "./PaymentQrisField";
 import RoomAdmin from "./RoomAdmin";
 import ContentAdmin from "./ContentAdmin";
 import TeamAdmin from "./TeamAdmin";
@@ -49,6 +51,7 @@ const areas = [
   ["commercial", "Harga & pembayaran"],
   ["content", "Landing & menu"],
   ["team", "Staf"],
+  ["roles", "Role & akses"],
   ["attendance", "Lokasi absensi"],
   ["reports", "Laporan"],
 ] as const;
@@ -99,6 +102,7 @@ export default function AdminWorkspace({
       return (
         granted.has("identity.employee.manage") && granted.has("audit.view")
       );
+    if (area === "roles") return granted.has("identity.permission.manage");
     if (area === "attendance")
       return (
         granted.has("attendance.location.view") ||
@@ -228,7 +232,8 @@ export default function AdminWorkspace({
                 ? area === "rooms" ||
                   area === "commercial" ||
                   area === "content" ||
-                  area === "team"
+                  area === "team" ||
+                  area === "roles"
                   ? settingsStyles.workspaceTab
                   : styles.workspaceTabActive
                 : undefined
@@ -306,6 +311,7 @@ export default function AdminWorkspace({
           loading={loading}
         />
       ) : null}
+      {active === "roles" ? <RoleAccessAdmin setNotice={setNotice} /> : null}
       {active === "attendance" ? (
         <AttendanceLocationAdmin
           canManage={granted.has("attendance.location.manage")}
@@ -1036,10 +1042,10 @@ const commercialSections = {
     empty: "Belum ada pengaturan pajak yang aktif.",
   },
   transfer: {
-    label: "Rekening transfer",
-    add: "Tambah rekening",
-    unit: "rekening",
-    empty: "Belum ada rekening transfer yang aktif.",
+    label: "Metode pembayaran",
+    add: "Tambah metode pembayaran",
+    unit: "metode",
+    empty: "Belum ada metode pembayaran yang aktif.",
   },
   documents: {
     label: "Invoice & kuitansi",
@@ -1077,6 +1083,7 @@ type CommercialEntry = {
   title: string;
   amount?: string;
   details: string[];
+  thumbnail?: string;
   subject?: CommercialRetireTarget["subject"];
   edit: () => void;
 };
@@ -1271,6 +1278,16 @@ function CommercialAdmin({
   const [accountHolder, setAccountHolder] = useState("");
   const [accountNumber, setAccountNumber] = useState("");
   const [bankReason, setBankReason] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState<"BANK_TRANSFER" | "QRIS">(
+    "BANK_TRANSFER",
+  );
+  const [qrisNmid, setQrisNmid] = useState("");
+  const [qrisFile, setQrisFile] = useState<File | null>(null);
+  const [qrisExisting, setQrisExisting] = useState<{
+    fileId: string;
+    imageUrl: string;
+  } | null>(null);
+  const [qrisRead, setQrisRead] = useState<QrisReadState>({ status: "idle" });
   const [policyTitleId, setPolicyTitleId] = useState("");
   const [policyTitleEn, setPolicyTitleEn] = useState("");
   const [policyContentId, setPolicyContentId] = useState("");
@@ -1471,7 +1488,62 @@ function CommercialAdmin({
     return true;
   }
 
+  async function uploadQrisImage(file: File) {
+    const body = new FormData();
+    body.set("file", file);
+    const response = await fetch("/api/staff/admin/payment-qris", {
+      method: "POST",
+      body,
+    });
+    const result = (await response.json().catch(() => ({}))) as JsonRecord;
+    if (!response.ok) {
+      const error = result.error as JsonRecord | undefined;
+      throw new Error(
+        String(error?.message ?? "Gambar QRIS belum dapat diunggah."),
+      );
+    }
+    return String(result.fileId);
+  }
+
   async function createPaymentInstruction() {
+    if (paymentMethod === "QRIS") {
+      const merchant = accountHolder.trim();
+      if (!qrisFile && !qrisExisting) {
+        throw new Error("Unggah gambar QRIS terlebih dahulu.");
+      }
+      if (
+        qrisRead.status === "read" &&
+        (!qrisRead.summary.isQris || qrisRead.summary.isDynamic)
+      ) {
+        throw new Error(
+          qrisRead.summary.isDynamic
+            ? "Gunakan QRIS statis. QRIS dinamis hanya berlaku untuk satu transaksi."
+            : "Gambar yang diunggah bukan kode QRIS.",
+        );
+      }
+      const qrisFileId = qrisFile
+        ? await uploadQrisImage(qrisFile)
+        : String(qrisExisting?.fileId);
+      return saveVersion(
+        "PAYMENT_INSTRUCTION",
+        {
+          action: "CREATE_PAYMENT_INSTRUCTION_DRAFT",
+          instructionSetId: editingInstructionSetId || undefined,
+          code: internalCode(`QRIS-${merchant}`),
+          name: `QRIS — ${merchant}`.slice(0, 160),
+          method: "QRIS",
+          bankName: "QRIS",
+          accountHolder: merchant,
+          qrisFileId,
+          qrisNmid: qrisNmid.trim() || null,
+          instructionId: `Pindai QRIS ${merchant} dengan aplikasi bank atau e-wallet, lalu masukkan nominal sesuai total booking.`,
+          instructionEn: `Scan the ${merchant} QRIS with any banking or e-wallet app, then enter the exact booking amount.`,
+          effectiveFrom: new Date().toISOString(),
+        },
+        bankReason.trim() || "QRIS dibuat oleh Owner",
+        () => "QRIS disimpan dan sudah aktif untuk tamu.",
+      );
+    }
     return saveVersion(
       "PAYMENT_INSTRUCTION",
       {
@@ -1479,11 +1551,12 @@ function CommercialAdmin({
         instructionSetId: editingInstructionSetId || undefined,
         code: internalCode(`BANK-${bankName}`),
         name: `${bankName.trim()} — ${accountHolder.trim()}`.slice(0, 160),
+        method: "BANK_TRANSFER",
         bankName,
         accountHolder,
         accountNumber,
-        instructionId: `Transfer ke ${bankName} atas nama ${accountHolder}. Cantumkan kode booking pada bukti transfer.`,
-        instructionEn: `Transfer to ${bankName} under ${accountHolder}. Include the booking code in the transfer receipt.`,
+        instructionId: `Transfer ke ${bankName.trim()} atas nama ${accountHolder.trim().replace(/\.+$/u, "")}. Cantumkan kode booking pada bukti transfer.`,
+        instructionEn: `Transfer to ${bankName.trim()} under ${accountHolder.trim().replace(/\.+$/u, "")}. Include the booking code in the transfer receipt.`,
         effectiveFrom: new Date().toISOString(),
       },
       bankReason.trim() || "Rekening transfer dibuat oleh Owner",
@@ -1584,6 +1657,11 @@ function CommercialAdmin({
         setAccountHolder("");
         setAccountNumber("");
         setBankReason("");
+        setPaymentMethod("BANK_TRANSFER");
+        setQrisNmid("");
+        setQrisFile(null);
+        setQrisExisting(null);
+        setQrisRead({ status: "idle" });
         break;
       case "documents":
         setEditingDocumentProfileId("");
@@ -1651,11 +1729,24 @@ function CommercialAdmin({
   }
 
   function editPaymentInstruction(item: JsonRecord) {
+    const isQris = item.method === "QRIS";
     setEditingInstructionSetId(String(item.instructionSetId));
-    setBankName(String(item.bankName ?? ""));
+    setPaymentMethod(isQris ? "QRIS" : "BANK_TRANSFER");
+    setBankName(isQris ? "" : String(item.bankName ?? ""));
     setAccountHolder(String(item.accountHolder ?? ""));
     setAccountNumber("");
     setBankReason("");
+    setQrisNmid(isQris ? String(item.qrisNmid ?? "") : "");
+    setQrisFile(null);
+    setQrisRead({ status: "idle" });
+    setQrisExisting(
+      isQris && item.qrisFileId && item.versionId
+        ? {
+            fileId: String(item.qrisFileId),
+            imageUrl: `/api/booking/payment-qris/${String(item.versionId)}`,
+          }
+        : null,
+    );
     openEditor();
   }
 
@@ -1775,10 +1866,22 @@ function CommercialAdmin({
     transfer: activeInstructions.map((entry) => ({
       item: entry,
       title: String(entry.bankName ?? "Bank"),
-      details: [
-        String(entry.accountHolder ?? "—"),
-        `Nomor rekening berakhir ${String(entry.accountNumberLast4 ?? "—")}`,
-      ],
+      details:
+        entry.method === "QRIS"
+          ? [
+              String(entry.accountHolder ?? "—"),
+              entry.qrisNmid
+                ? `QRIS, NMID ${String(entry.qrisNmid)}`
+                : "QRIS, semua bank dan e-wallet",
+            ]
+          : [
+              String(entry.accountHolder ?? "—"),
+              `Transfer bank, nomor rekening berakhir ${String(entry.accountNumberLast4 ?? "—")}`,
+            ],
+      thumbnail:
+        entry.method === "QRIS" && entry.versionId
+          ? `/api/booking/payment-qris/${String(entry.versionId)}`
+          : undefined,
       subject: "PAYMENT_INSTRUCTION",
       edit: () => editPaymentInstruction(entry),
     })),
@@ -1833,21 +1936,16 @@ function CommercialAdmin({
         <>
           <label>
             Jenis kamar
-            <select
+            <KookaSelect
+              onChange={setPlanRoomTypeId}
+              options={roomTypes.map((item) => ({
+                value: String(item.roomTypeId),
+                label: String(item.nameId ?? item.code),
+              }))}
+              placeholder="Pilih jenis kamar"
               required
               value={planRoomTypeId}
-              onChange={(event) => setPlanRoomTypeId(event.target.value)}
-            >
-              <option value="">Pilih jenis kamar</option>
-              {roomTypes.map((item) => (
-                <option
-                  key={String(item.roomTypeId)}
-                  value={String(item.roomTypeId)}
-                >
-                  {String(item.nameId ?? item.code)}
-                </option>
-              ))}
-            </select>
+            />
           </label>
           {roomsNotice ? (
             <p className={settingsStyles.hint}>{roomsNotice}</p>
@@ -1865,23 +1963,20 @@ function CommercialAdmin({
           </label>
           <label>
             Pajak untuk harga ini
-            <select
+            <KookaSelect
+              onChange={setSelectedTaxProfileId}
+              options={[
+                { value: "", label: "Belum ditentukan" },
+                ...(selectedTaxProfileId && !selectedTax
+                  ? [{ value: selectedTaxProfileId, label: "Profil pajak lama" }]
+                  : []),
+                ...lodgingTaxes.map((item) => ({
+                  value: String(item.profileId),
+                  label: String(item.name ?? "Pengaturan pajak kamar"),
+                })),
+              ]}
               value={selectedTaxProfileId}
-              onChange={(event) => setSelectedTaxProfileId(event.target.value)}
-            >
-              <option value="">Belum ditentukan</option>
-              {selectedTaxProfileId && !selectedTax ? (
-                <option value={selectedTaxProfileId}>Profil pajak lama</option>
-              ) : null}
-              {lodgingTaxes.map((item) => (
-                <option
-                  value={String(item.profileId)}
-                  key={String(item.profileId)}
-                >
-                  {String(item.name ?? "Pengaturan pajak kamar")}
-                </option>
-              ))}
-            </select>
+            />
           </label>
           <p className={settingsStyles.hint} role="status">
             {selectedTax
@@ -1947,31 +2042,29 @@ function CommercialAdmin({
                 <span>
                   Kebijakan pembatalan <small>Opsional</small>
                 </span>
-                <select
+                <KookaSelect
+                  onChange={setSelectedCancellationPolicySetId}
+                  options={[
+                    { value: "", label: "Tidak dipilih" },
+                    ...(selectedCancellationPolicySetId &&
+                    !activePolicies.some(
+                      (item) =>
+                        item.policySetId === selectedCancellationPolicySetId,
+                    )
+                      ? [
+                          {
+                            value: selectedCancellationPolicySetId,
+                            label: "Kebijakan lama",
+                          },
+                        ]
+                      : []),
+                    ...activePolicies.map((item) => ({
+                      value: String(item.policySetId),
+                      label: String(item.titleId ?? "Kebijakan pembatalan"),
+                    })),
+                  ]}
                   value={selectedCancellationPolicySetId}
-                  onChange={(event) =>
-                    setSelectedCancellationPolicySetId(event.target.value)
-                  }
-                >
-                  <option value="">Tidak dipilih</option>
-                  {selectedCancellationPolicySetId &&
-                  !activePolicies.some(
-                    (item) =>
-                      item.policySetId === selectedCancellationPolicySetId,
-                  ) ? (
-                    <option value={selectedCancellationPolicySetId}>
-                      Kebijakan lama
-                    </option>
-                  ) : null}
-                  {activePolicies.map((item) => (
-                    <option
-                      value={String(item.policySetId)}
-                      key={String(item.policySetId)}
-                    >
-                      {String(item.titleId ?? "Kebijakan pembatalan")}
-                    </option>
-                  ))}
-                </select>
+                />
               </label>
               <CommercialNote
                 value={rateReason}
@@ -1996,26 +2089,22 @@ function CommercialAdmin({
         <>
           <label>
             Berlaku untuk
-            <select
+            <KookaSelect
+              onChange={setDomain}
+              options={taxDomains.map(([value, label]) => ({ value, label }))}
               value={domain}
-              onChange={(event) => setDomain(event.target.value)}
-            >
-              {taxDomains.map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
+            />
           </label>
           <label>
             Perlakuan pajak
-            <select
+            <KookaSelect
+              onChange={(next) => setNoTax(next === "NO_TAX")}
+              options={[
+                { value: "NO_TAX", label: "Tanpa pajak" },
+                { value: "WITH_TAX", label: "Gunakan pajak" },
+              ]}
               value={noTax ? "NO_TAX" : "WITH_TAX"}
-              onChange={(event) => setNoTax(event.target.value === "NO_TAX")}
-            >
-              <option value="NO_TAX">Tanpa pajak</option>
-              <option value="WITH_TAX">Gunakan pajak</option>
-            </select>
+            />
           </label>
           {!noTax ? (
             <>
@@ -2047,13 +2136,14 @@ function CommercialAdmin({
               </div>
               <label>
                 Cara menghitung
-                <select
+                <KookaSelect
+                  onChange={setTaxPriceMode}
+                  options={[
+                    { value: "EXCLUSIVE", label: "Tambahkan ke harga" },
+                    { value: "INCLUSIVE", label: "Sudah termasuk dalam harga" },
+                  ]}
                   value={taxPriceMode}
-                  onChange={(event) => setTaxPriceMode(event.target.value)}
-                >
-                  <option value="EXCLUSIVE">Tambahkan ke harga</option>
-                  <option value="INCLUSIVE">Sudah termasuk dalam harga</option>
-                </select>
+                />
               </label>
             </>
           ) : null}
@@ -2077,46 +2167,120 @@ function CommercialAdmin({
       edit: Boolean(editingInstructionSetId),
       save: createPaymentInstruction,
       submit: editingInstructionSetId
-        ? "Simpan perubahan rekening"
-        : "Simpan & aktifkan rekening",
+        ? "Simpan perubahan"
+        : paymentMethod === "QRIS"
+          ? "Simpan & aktifkan QRIS"
+          : "Simpan & aktifkan rekening",
       fields: (
         <>
-          <label>
-            Nama bank
-            <input
-              maxLength={120}
-              required
-              value={bankName}
-              onChange={(event) => setBankName(event.target.value)}
-              placeholder="Contoh: BCA"
-            />
-          </label>
-          <label>
-            Nama pemilik rekening
-            <input
-              maxLength={160}
-              required
-              value={accountHolder}
-              onChange={(event) => setAccountHolder(event.target.value)}
-            />
-          </label>
-          <label>
-            Nomor rekening
-            <input
-              autoComplete="off"
-              inputMode="numeric"
-              minLength={4}
-              maxLength={60}
-              required
-              value={accountNumber}
-              onChange={(event) =>
-                setAccountNumber(event.target.value.replace(/\D/gu, ""))
-              }
-            />
-            {editingInstructionSetId ? (
-              <small>Masukkan kembali nomor rekening lengkap.</small>
-            ) : null}
-          </label>
+          {editingInstructionSetId ? null : (
+            <div className={settingsStyles.methodChoice}>
+              <span id={`${workspaceId}-payment-method`}>Jenis</span>
+              <div
+                role="group"
+                aria-labelledby={`${workspaceId}-payment-method`}
+              >
+                {(
+                  [
+                    ["BANK_TRANSFER", "Transfer bank"],
+                    ["QRIS", "QRIS"],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    aria-pressed={paymentMethod === value}
+                    key={value}
+                    onClick={() => setPaymentMethod(value)}
+                    type="button"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {paymentMethod === "QRIS" ? (
+            <>
+              <label>
+                Nama merchant
+                <input
+                  maxLength={160}
+                  required
+                  value={accountHolder}
+                  onChange={(event) => setAccountHolder(event.target.value)}
+                  placeholder="Sesuai nama di QRIS"
+                />
+              </label>
+              <label>
+                <span>
+                  NMID <small>Opsional, tertera di bawah QR</small>
+                </span>
+                <input
+                  autoComplete="off"
+                  maxLength={40}
+                  value={qrisNmid}
+                  onChange={(event) =>
+                    setQrisNmid(
+                      event.target.value.replace(/[^a-z0-9]/giu, "").toUpperCase(),
+                    )
+                  }
+                  placeholder="ID10XXXXXXXXXXX"
+                />
+              </label>
+              <PaymentQrisField
+                existingImageUrl={qrisExisting?.imageUrl ?? null}
+                file={qrisFile}
+                merchantName={accountHolder}
+                onFile={setQrisFile}
+                onRead={(state) => {
+                  setQrisRead(state);
+                  if (state.status !== "read" || !state.summary.isQris) return;
+                  const { merchantName, nmid } = state.summary;
+                  if (merchantName && !accountHolder.trim())
+                    setAccountHolder(merchantName);
+                  if (nmid && !qrisNmid.trim()) setQrisNmid(nmid);
+                }}
+              />
+            </>
+          ) : (
+            <>
+              <label>
+                Nama bank
+                <input
+                  maxLength={120}
+                  required
+                  value={bankName}
+                  onChange={(event) => setBankName(event.target.value)}
+                  placeholder="Contoh: BCA"
+                />
+              </label>
+              <label>
+                Nama pemilik rekening
+                <input
+                  maxLength={160}
+                  required
+                  value={accountHolder}
+                  onChange={(event) => setAccountHolder(event.target.value)}
+                />
+              </label>
+              <label>
+                Nomor rekening
+                <input
+                  autoComplete="off"
+                  inputMode="numeric"
+                  minLength={4}
+                  maxLength={60}
+                  required
+                  value={accountNumber}
+                  onChange={(event) =>
+                    setAccountNumber(event.target.value.replace(/\D/gu, ""))
+                  }
+                />
+                {editingInstructionSetId ? (
+                  <small>Masukkan kembali nomor rekening lengkap.</small>
+                ) : null}
+              </label>
+            </>
+          )}
           <CommercialNote value={bankReason} onChange={setBankReason} />
         </>
       ),
@@ -2232,13 +2396,14 @@ function CommercialAdmin({
         <>
           <label>
             Mata uang
-            <select
+            <KookaSelect
+              onChange={setCurrency}
+              options={[
+                { value: "USD", label: "USD" },
+                { value: "AUD", label: "AUD" },
+              ]}
               value={currency}
-              onChange={(event) => setCurrency(event.target.value)}
-            >
-              <option value="USD">USD</option>
-              <option value="AUD">AUD</option>
-            </select>
+            />
           </label>
           <label>
             Nilai 1 {currency} dalam rupiah
@@ -2286,7 +2451,7 @@ function CommercialAdmin({
   if (!activeInstructions.some((item) => effectiveVersion(item))) {
     reminders.push({
       section: "transfer",
-      label: "Rekening transfer belum aktif",
+      label: "Metode pembayaran belum aktif",
     });
   }
   if (!activeDocuments.length) {
@@ -2378,11 +2543,10 @@ function CommercialAdmin({
         className={settingsStyles.section}
         id={`${workspaceId}-panel`}
       >
-        {notice?.tone === "success" ? (
-          <p className={settingsStyles.feedback} role="status">
-            {notice.message}
-          </p>
-        ) : null}
+        <StaffNotice
+          notice={notice?.tone === "success" ? notice : null}
+          onDismiss={() => setNotice(null)}
+        />
         <div
           className={settingsStyles.columns}
           data-editor={canManage && editorOpen}
@@ -2435,6 +2599,14 @@ function CommercialAdmin({
                       entry.item.versionId ?? entry.item.id ?? entry.title,
                     )}
                   >
+                    {entry.thumbnail ? (
+                      // eslint-disable-next-line @next/next/no-img-element -- QRIS image served by the payment API
+                      <img
+                        alt=""
+                        className={settingsStyles.recordThumb}
+                        src={entry.thumbnail}
+                      />
+                    ) : null}
                     <div className={settingsStyles.recordCopy}>
                       <strong>{entry.title}</strong>
                       {entry.amount ? (

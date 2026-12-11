@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import {
   useEffect,
   useId,
@@ -14,6 +15,7 @@ import {
 
 import {
   FileField,
+  KookaSelect,
   MoneyInput,
   MultiFileField,
   ReasonDialog,
@@ -35,7 +37,6 @@ import {
 } from "./admin-workspace-data";
 import { toJakartaDateString } from "../../../src/platform/clock";
 import {
-  fnbStockReceiptLimit,
   fnbStockUnits,
   type FnbStockUnit,
 } from "../../../src/modules/commerce/fnb-stock";
@@ -64,7 +65,7 @@ type ContentEditor =
   | "roomPhoto"
   | "menuItem"
   | "category"
-  | "stockAdd"
+  | "menuEdit"
   | "stockManage";
 
 type MenuStockItem = {
@@ -293,6 +294,7 @@ export default function ContentAdmin({
   );
   const [editor, setEditor] = useState<ContentEditor | null>(null);
   const [stockItemId, setStockItemId] = useState("");
+  const [menuEditItemId, setMenuEditItemId] = useState("");
   const [menuQuery, setMenuQuery] = useState("");
   const [menuFilter, setMenuFilter] = useState("");
   const [mediaQuery, setMediaQuery] = useState("");
@@ -1713,21 +1715,16 @@ export default function ContentAdmin({
         <div className={styles.fields}>
           <label>
             Jenis kamar
-            <select
+            <KookaSelect
               disabled={busy}
+              onChange={selectGalleryRoomType}
+              options={activeRoomTypes.map((room) => ({
+                value: String(room.roomTypeId),
+                label: String(room.nameId ?? room.code),
+              }))}
+              placeholder="Pilih jenis kamar"
               value={selectedGalleryRoomTypeId}
-              onChange={(event) => selectGalleryRoomType(event.target.value)}
-            >
-              <option value="">Pilih jenis kamar</option>
-              {activeRoomTypes.map((room) => (
-                <option
-                  key={String(room.roomTypeId)}
-                  value={String(room.roomTypeId)}
-                >
-                  {String(room.nameId ?? room.code)}
-                </option>
-              ))}
-            </select>
+            />
           </label>
         </div>
         {selectedGalleryRoomTypeId ? (
@@ -1864,13 +1861,14 @@ export default function ContentAdmin({
               </label>
               <label>
                 Kepemilikan foto
-                <select
+                <KookaSelect
+                  onChange={setRights}
+                  options={[
+                    "Foto milik KOOKA Residence",
+                    "Foto mitra dengan izin penggunaan",
+                  ].map((label) => ({ value: label, label }))}
                   value={rights}
-                  onChange={(event) => setRights(event.target.value)}
-                >
-                  <option>Foto milik KOOKA Residence</option>
-                  <option>Foto mitra dengan izin penggunaan</option>
-                </select>
+                />
               </label>
             </div>
           </details>
@@ -2014,17 +2012,14 @@ export default function ContentAdmin({
             </label>
             <label>
               Kategori
-              <select
+              <KookaSelect
+                onChange={setMenuFilter}
+                options={[
+                  { value: "", label: "Semua kategori" },
+                  ...menuCategoryOptions,
+                ]}
                 value={menuFilter}
-                onChange={(event) => setMenuFilter(event.target.value)}
-              >
-                <option value="">Semua kategori</option>
-                {menuCategoryOptions.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+              />
             </label>
           </div>
         ) : null}
@@ -2099,19 +2094,26 @@ export default function ContentAdmin({
                                   Aktifkan versi
                                 </button>
                               ) : null}
+                              <button
+                                className={styles.secondary}
+                                aria-label={`Edit ${name}`}
+                                disabled={busy}
+                                onClick={(event) => {
+                                  setMenuEditItemId(item.itemId);
+                                  openEditor("menuEdit", event.currentTarget);
+                                }}
+                                type="button"
+                              >
+                                Edit
+                              </button>
                               {item.stockTracked ? (
-                                <button
+                                <Link
                                   className={styles.secondary}
-                                  aria-label={`Tambah stok ${name}`}
-                                  disabled={busy}
-                                  onClick={(event) => {
-                                    setStockItemId(item.itemId);
-                                    openEditor("stockAdd", event.currentTarget);
-                                  }}
-                                  type="button"
+                                  aria-label={`Kelola stok ${name}`}
+                                  href={`/staff/stock?item=${encodeURIComponent(item.itemId)}`}
                                 >
-                                  + Tambah stok
-                                </button>
+                                  Kelola stok
+                                </Link>
                               ) : null}
                               <button
                                 className={styles.quiet}
@@ -2214,14 +2216,42 @@ export default function ContentAdmin({
         )}
       </>
     );
-    if ((editor === "stockAdd" || editor === "stockManage") && canManageMenu) {
+    if (editor === "menuEdit" && canManageMenu) {
+      const category = menuCatalog.find((entry) =>
+        entry.items.some((item) => item.itemId === menuEditItemId),
+      );
+      const item = category?.items.find(
+        (entry) => entry.itemId === menuEditItemId,
+      );
+      if (category && item)
+        editorPanel = (
+          <MenuItemEditor
+            busy={busy}
+            categoryId={category.categoryId}
+            categoryName={category.categoryNameId || category.categoryCode}
+            headingRef={editorHeading}
+            itemCode={item.itemCode}
+            key={`menuEdit:${item.itemId}`}
+            latest={item.latestVersion}
+            onCancel={returnToList}
+            onSaved={async (message) => {
+              returnToList();
+              await load();
+              setNotice({ tone: "success", message });
+            }}
+            run={run}
+            taxes={activeFnbTaxes}
+            today={today}
+          />
+        );
+    }
+    if (editor === "stockManage" && canManageMenu) {
       const item = menuCatalog
         .flatMap((category) => category.items)
         .find((item) => item.itemId === stockItemId);
       if (item)
         editorPanel = (
           <MenuStockEditor
-            adding={editor === "stockAdd"}
             busy={busy}
             headingRef={editorHeading}
             item={item}
@@ -2250,17 +2280,13 @@ export default function ContentAdmin({
         >
           <label>
             Kategori menu
-            <select
+            <KookaSelect
+              onChange={setNewItemCategoryId}
+              options={menuCategoryOptions}
+              placeholder="Pilih kategori"
               required
               value={selectedMenuCategoryId}
-              onChange={(event) => setNewItemCategoryId(event.target.value)}
-            >
-              {menuCategoryOptions.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
+            />
           </label>
           <label>
             Nama Indonesia
@@ -2321,23 +2347,20 @@ export default function ContentAdmin({
               </label>
               <label>
                 Pajak menu
-                <select
+                <KookaSelect
+                  onChange={setNewItemTaxProfileId}
+                  options={[
+                    { value: "", label: "Tanpa pajak" },
+                    ...activeFnbTaxes.map((tax) => ({
+                      value: String(tax.versionId),
+                      label: String(tax.name ?? "Pajak F&B"),
+                      description: tax.noTax
+                        ? undefined
+                        : `Pajak ${percent(tax.taxRate)}`,
+                    })),
+                  ]}
                   value={newItemTaxProfileId}
-                  onChange={(event) =>
-                    setNewItemTaxProfileId(event.target.value)
-                  }
-                >
-                  <option value="">Tanpa pajak</option>
-                  {activeFnbTaxes.map((tax) => (
-                    <option
-                      key={String(tax.versionId)}
-                      value={String(tax.versionId)}
-                    >
-                      {String(tax.name ?? "Pajak F&B")}
-                      {tax.noTax ? "" : ` · ${percent(tax.taxRate)}`}
-                    </option>
-                  ))}
-                </select>
+                />
               </label>
               <label>
                 Berlaku mulai
@@ -2539,24 +2562,19 @@ export default function ContentAdmin({
           <div className={styles.fields}>
             <label className={styles.landingSelector}>
               Bagian website
-              <select
+              <KookaSelect
                 disabled={busy}
-                value={landingView}
-                onChange={(event) => {
+                onChange={(next) => {
                   setEditor(null);
-                  setLandingView(event.target.value as LandingView);
+                  setLandingView(next as LandingView);
                 }}
-              >
-                {(Object.keys(landingViews) as LandingView[])
+                options={(Object.keys(landingViews) as LandingView[])
                   .filter((key) =>
                     key === "versions" ? canViewContent : canManageMedia,
                   )
-                  .map((key) => (
-                    <option key={key} value={key}>
-                      {landingViews[key]}
-                    </option>
-                  ))}
-              </select>
+                  .map((key) => ({ value: key, label: landingViews[key] }))}
+                value={landingView}
+              />
             </label>
           </div>
         ) : null}
@@ -2696,18 +2714,17 @@ function SavedPhotoPicker({
     <div className={`${styles.fields} ${styles.inlineField}`}>
       <label>
         Foto dari pustaka
-        <select
+        <KookaSelect
           disabled={busy}
+          emptyMessage="Belum ada foto tersimpan"
+          onChange={onChange}
+          options={assets.map((asset) => ({
+            value: String(asset.id),
+            label: String(asset.title || "Foto tanpa judul"),
+          }))}
+          placeholder="Pilih foto tersimpan"
           value={value}
-          onChange={(event) => onChange(event.target.value)}
-        >
-          <option value="">Pilih foto tersimpan</option>
-          {assets.map((asset) => (
-            <option key={String(asset.id)} value={String(asset.id)}>
-              {String(asset.title || "Foto tanpa judul")}
-            </option>
-          ))}
-        </select>
+        />
       </label>
       <button
         className={styles.secondary}
@@ -2809,17 +2826,247 @@ function OrderEditor({
   );
 }
 
+function MenuItemEditor({
+  busy,
+  categoryId,
+  categoryName,
+  headingRef,
+  itemCode,
+  latest,
+  onCancel,
+  onSaved,
+  run,
+  taxes,
+  today,
+}: {
+  busy: boolean;
+  categoryId: string;
+  categoryName: string;
+  headingRef: Ref<HTMLHeadingElement>;
+  itemCode: string;
+  latest?: JsonRecord;
+  onCancel: () => void;
+  onSaved: (message: string) => Promise<void>;
+  run: (action: () => Promise<void>) => Promise<void>;
+  taxes: JsonRecord[];
+  today: string;
+}) {
+  const text = (value: unknown) =>
+    value === null || value === undefined ? "" : String(value);
+  const [nameId, setNameId] = useState(text(latest?.nameId));
+  const [nameEn, setNameEn] = useState(text(latest?.nameEn));
+  const [descriptionId, setDescriptionId] = useState(
+    text(latest?.descriptionId),
+  );
+  const [descriptionEn, setDescriptionEn] = useState(
+    text(latest?.descriptionEn),
+  );
+  const [price, setPrice] = useState(
+    latest?.priceIdr !== undefined && latest?.priceIdr !== null
+      ? String(Math.round(Number(latest.priceIdr)))
+      : "",
+  );
+  const [taxProfileId, setTaxProfileId] = useState(() => {
+    const current = text(latest?.taxProfileVersionId);
+    return taxes.some((tax) => String(tax.versionId) === current)
+      ? current
+      : "";
+  });
+  const [effectiveFrom, setEffectiveFrom] = useState(today);
+  const [reason, setReason] = useState("Ubah item menu");
+  const [saveError, setSaveError] = useState("");
+  const request = useRef<{ payload: string; key: string } | null>(null);
+  const name = text(latest?.nameId) || itemCode;
+
+  async function save() {
+    const priceIdr = Number(price.replace(/\D/gu, ""));
+    if (!price.trim() || !Number.isInteger(priceIdr) || priceIdr < 0) {
+      setSaveError("Harga harus berupa angka nominal IDR yang valid.");
+      return;
+    }
+    const body = {
+      action: "CREATE_ITEM_VERSION",
+      categoryId,
+      itemCode,
+      nameId: nameId.trim(),
+      nameEn: nameEn.trim(),
+      descriptionId: descriptionId.trim() || undefined,
+      descriptionEn: descriptionEn.trim() || undefined,
+      priceIdr,
+      taxProfileVersionId: taxProfileId || undefined,
+      effectiveFrom,
+      reason: reason.trim() || "Ubah item menu",
+    };
+    const payload = JSON.stringify(body);
+    if (request.current?.payload !== payload)
+      request.current = { payload, key: key(body.action) };
+    setSaveError("");
+    try {
+      const created = await post(
+        "/api/staff/admin/menu",
+        body,
+        "POST",
+        request.current.key,
+      );
+      request.current = null;
+      const startsNow = effectiveFrom <= today;
+      if (startsNow)
+        await post("/api/staff/admin/menu", {
+          action: "ACTIVATE_ITEM_VERSION",
+          versionId: String(created.versionId),
+          reason: body.reason,
+        });
+      await onSaved(
+        startsNow
+          ? `${nameId.trim() || name} berhasil diperbarui.`
+          : `Perubahan ${nameId.trim() || name} disimpan sebagai draf. Aktifkan versi saat tanggal berlaku tiba.`,
+      );
+    } catch (error) {
+      setSaveError(
+        error instanceof Error ? error.message : "Item menu gagal diperbarui.",
+      );
+    }
+  }
+
+  return (
+    <ContentForm
+      title="Edit item menu"
+      description={name}
+      headingRef={headingRef}
+      busy={busy}
+      onCancel={onCancel}
+      onSubmit={() => void run(save)}
+      save="Simpan perubahan"
+    >
+      <p className={styles.hint}>
+        Kategori {categoryName}
+      </p>
+      <label>
+        Nama Indonesia
+        <input
+          required
+          maxLength={160}
+          value={nameId}
+          onChange={(event) => setNameId(event.target.value)}
+        />
+      </label>
+      <label>
+        Nama Inggris
+        <input
+          required
+          maxLength={160}
+          value={nameEn}
+          onChange={(event) => setNameEn(event.target.value)}
+        />
+      </label>
+      <label>
+        Harga (IDR)
+        <MoneyInput
+          ariaLabel="Harga menu"
+          className={styles.money}
+          required
+          value={price}
+          onChange={setPrice}
+        />
+      </label>
+      <details className={styles.more}>
+        <summary>Deskripsi, pajak, dan jadwal</summary>
+        <div className={styles.fields}>
+          <label>
+            <span>
+              Deskripsi Indonesia <small>Opsional</small>
+            </span>
+            <textarea
+              rows={2}
+              maxLength={2000}
+              value={descriptionId}
+              onChange={(event) => setDescriptionId(event.target.value)}
+            />
+          </label>
+          <label>
+            <span>
+              Deskripsi Inggris <small>Opsional</small>
+            </span>
+            <textarea
+              rows={2}
+              maxLength={2000}
+              value={descriptionEn}
+              onChange={(event) => setDescriptionEn(event.target.value)}
+            />
+          </label>
+          <label>
+            Pajak menu
+            <KookaSelect
+              onChange={setTaxProfileId}
+              options={[
+                { value: "", label: "Tanpa pajak" },
+                ...taxes.map((tax) => ({
+                  value: String(tax.versionId),
+                  label: String(tax.name ?? "Pajak F&B"),
+                  description: tax.noTax
+                    ? undefined
+                    : `Pajak ${percent(tax.taxRate)}`,
+                })),
+              ]}
+              value={taxProfileId}
+            />
+          </label>
+          <label>
+            Berlaku mulai
+            <input
+              type="date"
+              required
+              min={today}
+              value={effectiveFrom}
+              onChange={(event) => setEffectiveFrom(event.target.value)}
+            />
+          </label>
+          <p className={styles.hint}>
+            Perubahan yang berlaku hari ini langsung dipakai di POS. Tanggal
+            setelah hari ini disimpan sebagai draf.
+          </p>
+          <label>
+            <span>
+              Catatan perubahan <small>Opsional</small>
+            </span>
+            <textarea
+              rows={2}
+              maxLength={500}
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+            />
+          </label>
+        </div>
+      </details>
+      {saveError ? (
+        <p className={styles.stockError} role="alert">
+          {saveError}
+        </p>
+      ) : null}
+    </ContentForm>
+  );
+}
+
 type StockMovement = {
   id: string;
   quantityDelta: number;
+  isCorrection: boolean;
   unit: FnbStockUnit;
   note: string | null;
   createdAt: string;
   orderCode: string | null;
 };
 
+function stockMovementLabel(movement: StockMovement) {
+  if (movement.isCorrection) return "Koreksi stok";
+  if (movement.orderCode)
+    return movement.quantityDelta > 0
+      ? `Pengembalian stok · ${movement.orderCode}`
+      : `Pesanan ${movement.orderCode}`;
+  return "Stok masuk";
+}
+
 function MenuStockEditor({
-  adding,
   busy,
   headingRef,
   item,
@@ -2828,7 +3075,6 @@ function MenuStockEditor({
   onSaved,
   run,
 }: {
-  adding: boolean;
   busy: boolean;
   headingRef: Ref<HTMLHeadingElement>;
   item: MenuStockItem;
@@ -2837,20 +3083,14 @@ function MenuStockEditor({
   onSaved: (message: string) => Promise<void>;
   run: (action: () => Promise<void>) => Promise<void>;
 }) {
-  const [count, setCount] = useState("");
-  const [note, setNote] = useState("");
   const [tracked, setTracked] = useState(item.stockTracked);
   const [unit, setUnit] = useState(item.stockUnit);
   const [movements, setMovements] = useState<StockMovement[]>();
   const [historyError, setHistoryError] = useState(false);
   const [saveError, setSaveError] = useState("");
   const request = useRef<{ payload: string; key: string } | null>(null);
-  const amount = Number(count);
-  const valid =
-    Number.isInteger(amount) && amount > 0 && amount <= fnbStockReceiptLimit;
 
   useEffect(() => {
-    if (adding) return;
     const controller = new AbortController();
     void fetch(
       `/api/staff/admin/menu?stockItemId=${encodeURIComponent(item.itemId)}`,
@@ -2868,39 +3108,24 @@ function MenuStockEditor({
         if (!controller.signal.aborted) setHistoryError(true);
       });
     return () => controller.abort();
-  }, [adding, item.itemId]);
+  }, [item.itemId]);
 
   async function save() {
-    if (adding && (!valid || !item.stockTracked)) return;
-    const body = adding
-      ? {
-          action: "ADD_STOCK",
-          menuItemId: item.itemId,
-          quantity: amount,
-          note: note.trim() || undefined,
-        }
-      : {
-          action: "SET_STOCK_TRACKING",
-          menuItemId: item.itemId,
-          tracked,
-          unit,
-        };
+    const body = {
+      action: "SET_STOCK_TRACKING",
+      menuItemId: item.itemId,
+      tracked,
+      unit,
+    };
     const payload = JSON.stringify(body);
     if (request.current?.payload !== payload)
       request.current = { payload, key: key(body.action) };
     setSaveError("");
     try {
-      const result = await post(
-        "/api/staff/admin/menu",
-        body,
-        "POST",
-        request.current.key,
-      );
+      await post("/api/staff/admin/menu", body, "POST", request.current.key);
       request.current = null;
       await onSaved(
-        adding
-          ? `Stok ${name} ditambah ${amount} ${item.stockUnit}. Sekarang tersedia ${result.quantity} ${result.unit}.`
-          : `Pantau stok ${name} ${tracked ? "diaktifkan" : "dinonaktifkan"}.`,
+        `Pantau stok ${name} ${tracked ? "diaktifkan" : "dinonaktifkan"}.`,
       );
     } catch (error) {
       setSaveError(
@@ -2911,130 +3136,96 @@ function MenuStockEditor({
 
   return (
     <ContentForm
-      title={adding ? "Tambah stok" : "Atur stok"}
+      title="Atur stok"
       description={name}
       headingRef={headingRef}
       busy={busy}
       onCancel={onCancel}
       onSubmit={() => void run(save)}
-      save={adding ? "Simpan stok" : "Simpan pengaturan"}
-      saveDisabled={adding && (!item.stockTracked || !valid)}
+      save="Simpan pengaturan"
     >
-      {adding ? (
-        <>
-          <dl className={styles.stockSummary}>
-            <div>
-              <dt>Stok saat ini</dt>
-              <dd>
-                {item.stockQuantity} {item.stockUnit}
-              </dd>
-            </div>
-            <div>
-              <dt>Stok setelah ditambah</dt>
-              <dd>
-                {valid
-                  ? `${item.stockQuantity + amount} ${item.stockUnit}`
-                  : "—"}
-              </dd>
-            </div>
-          </dl>
-          <label>
-            Jumlah masuk ({item.stockUnit})
-            <input
-              inputMode="numeric"
-              min={1}
-              max={fnbStockReceiptLimit}
-              onChange={(event) => setCount(event.target.value)}
-              placeholder="0"
-              required
-              step={1}
-              type="number"
-              value={count}
-            />
-          </label>
-          <label>
-            <span>
-              Catatan <small>Opsional</small>
-            </span>
-            <input
-              maxLength={120}
-              onChange={(event) => setNote(event.target.value)}
-              placeholder="Contoh: Pembelian dari pemasok"
-              value={note}
-            />
-          </label>
-        </>
-      ) : (
-        <>
-          <label className={styles.stockToggle}>
-            <input
-              checked={tracked}
-              onChange={(event) => setTracked(event.target.checked)}
-              type="checkbox"
-            />
-            <span>
-              Pantau stok{" "}
-              <small>Stok berkurang saat pesanan disimpan di POS.</small>
-            </span>
-          </label>
-          {tracked ? (
-            <label>
-              Satuan stok
-              <select
-                onChange={(event) => {
-                  const selected = fnbStockUnits.find(
-                    (entry) => entry === event.target.value,
-                  );
-                  if (selected) setUnit(selected);
-                }}
-                value={unit}
-              >
-                {fnbStockUnits.map((entry) => (
-                  <option key={entry}>{entry}</option>
-                ))}
-              </select>
-            </label>
-          ) : null}
-          <section className={styles.stockHistory} aria-label="Riwayat stok">
-            <h4>Riwayat stok</h4>
-            {historyError ? (
-              <p className={styles.hint} role="status">
-                Riwayat stok gagal dimuat.
-              </p>
-            ) : !movements ? (
-              <p className={styles.hint} role="status">
-                Memuat riwayat stok…
-              </p>
-            ) : movements.length ? (
-              <ul>
-                {movements.map((movement) => (
-                  <li key={movement.id}>
-                    <div>
-                      <strong>
-                        {movement.orderCode
-                          ? movement.quantityDelta > 0
-                            ? `Pengembalian stok · ${movement.orderCode}`
-                            : `Pesanan ${movement.orderCode}`
-                          : "Stok masuk"}
-                      </strong>
-                      <small>
-                        {dateLabel(movement.createdAt)}
-                        {movement.note ? ` · ${movement.note}` : ""}
-                      </small>
-                    </div>
-                    <strong>
-                      {movement.quantityDelta > 0 ? "+" : ""}
-                      {movement.quantityDelta} {movement.unit}
-                    </strong>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className={styles.hint}>Belum ada perubahan stok.</p>
-            )}
-          </section>
-        </>
-      )}
+      <label className={styles.stockToggle}>
+        <input
+          checked={tracked}
+          onChange={(event) => setTracked(event.target.checked)}
+          type="checkbox"
+        />
+        <span>
+          Pantau stok{" "}
+          <small>Stok berkurang saat pesanan disimpan di POS.</small>
+        </span>
+      </label>
+      {tracked ? (
+        <label>
+          Satuan stok
+          <KookaSelect
+            onChange={(next) => {
+              const selected = fnbStockUnits.find((entry) => entry === next);
+              if (selected) setUnit(selected);
+            }}
+            options={fnbStockUnits.map((entry) => ({
+              value: entry,
+              label: entry,
+            }))}
+            value={unit}
+          />
+        </label>
+      ) : null}
+      {item.stockTracked ? (
+        <dl className={styles.stockSummary}>
+          <div>
+            <dt>Stok saat ini</dt>
+            <dd>
+              {item.stockQuantity} {item.stockUnit}
+            </dd>
+          </div>
+        </dl>
+      ) : null}
+      <p className={styles.hint}>
+        Tambah dan koreksi jumlah stok dilakukan di menu{" "}
+        {item.stockTracked ? (
+          <Link
+            href={`/staff/stock?item=${encodeURIComponent(item.itemId)}`}
+          >
+            Stok
+          </Link>
+        ) : (
+          "Stok"
+        )}
+        . Produk muncul di sana setelah Pantau stok diaktifkan.
+      </p>
+      <section className={styles.stockHistory} aria-label="Riwayat stok">
+        <h4>Riwayat stok</h4>
+        {historyError ? (
+          <p className={styles.hint} role="status">
+            Riwayat stok gagal dimuat.
+          </p>
+        ) : !movements ? (
+          <p className={styles.hint} role="status">
+            Memuat riwayat stok…
+          </p>
+        ) : movements.length ? (
+          <ul>
+            {movements.map((movement) => (
+              <li key={movement.id}>
+                <div>
+                  <strong>{stockMovementLabel(movement)}</strong>
+                  <small>
+                    {dateLabel(movement.createdAt)}
+                    {movement.note ? ` · ${movement.note}` : ""}
+                  </small>
+                </div>
+                <strong>
+                  {movement.quantityDelta > 0 ? "+" : ""}
+                  {movement.quantityDelta} {movement.unit}
+                </strong>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className={styles.hint}>Belum ada perubahan stok.</p>
+        )}
+      </section>
       {saveError ? (
         <p className={styles.stockError} role="alert">
           {saveError}

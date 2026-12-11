@@ -112,10 +112,10 @@ export default function GalleryPage({
       </header>
 
       <section className="gallery-page-hero">
-        <p className="gallery-page-eyebrow">
-          {locale === "id" ? "Galeri KOOKA" : "The KOOKA gallery"}
-        </p>
-        <div>
+        <div className="gallery-hero-title">
+          <p className="gallery-page-eyebrow">
+            {locale === "id" ? "Galeri KOOKA" : "The KOOKA gallery"}
+          </p>
           <h1>
             {locale === "id" ? (
               <>
@@ -127,12 +127,12 @@ export default function GalleryPage({
               </>
             )}
           </h1>
-          <p>
-            {locale === "id"
-              ? "Jelajahi kamar, taman, dan sudut-sudut tenang yang membentuk pengalaman menginap di KOOKA Residence."
-              : "Explore the rooms, garden, and quiet corners that shape a stay at KOOKA Residence."}
-          </p>
         </div>
+        <p className="gallery-hero-intro">
+          {locale === "id"
+            ? "Jelajahi kamar, taman, dan sudut-sudut tenang yang membentuk pengalaman menginap di KOOKA Residence."
+            : "Explore the rooms, garden, and quiet corners that shape a stay at KOOKA Residence."}
+        </p>
       </section>
 
       <section className="gallery-browser" aria-labelledby="gallery-grid-title">

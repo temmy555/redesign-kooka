@@ -19,6 +19,8 @@ import {
   reservationRooms,
   reservationStatusEvents,
   resourceClaims,
+  paymentInstructionSets,
+  paymentInstructionVersions,
 } from "../../db/schema";
 import { recordAuditEvent } from "../../platform/audit";
 import { requirePermission } from "../../platform/authorization";
@@ -90,7 +92,12 @@ export async function recordPaymentForReview(params: {
   reservationId: string;
   amountIdr: number;
   method:
-    "BANK_TRANSFER" | "CASH" | "PAY_AT_CHECKIN" | "PAY_AT_CHECKOUT" | "OTHER";
+    | "BANK_TRANSFER"
+    | "QRIS"
+    | "CASH"
+    | "PAY_AT_CHECKIN"
+    | "PAY_AT_CHECKOUT"
+    | "OTHER";
   receivedAt: Date;
   reference?: string | null;
   paymentInstructionVersionId?: string | null;
@@ -150,11 +157,45 @@ export async function recordPaymentForReview(params: {
         );
       }
       let destinationPaymentInstructionVersionId: string | null = null;
-      if (params.method === "BANK_TRANSFER") {
+      if (params.method === "BANK_TRANSFER" || params.method === "QRIS") {
+        const isQris = params.method === "QRIS";
         if (!params.paymentInstructionVersionId) {
           throw new AppError(
             "VALIDATION_ERROR",
-            "Select the KOOKA bank account that received the transfer",
+            isQris
+              ? "Select the KOOKA QRIS that received the payment"
+              : "Select the KOOKA bank account that received the transfer",
+          );
+        }
+        const [destination] = await tx
+          .select({ method: paymentInstructionVersions.method })
+          .from(paymentInstructionVersions)
+          .innerJoin(
+            paymentInstructionSets,
+            eq(
+              paymentInstructionSets.id,
+              paymentInstructionVersions.instructionSetId,
+            ),
+          )
+          .where(
+            and(
+              eq(
+                paymentInstructionVersions.id,
+                params.paymentInstructionVersionId,
+              ),
+              eq(paymentInstructionSets.propertyId, params.propertyId),
+            ),
+          )
+          .limit(1);
+        if (
+          !destination ||
+          (destination.method === "QRIS") !== isQris
+        ) {
+          throw new AppError(
+            "VALIDATION_ERROR",
+            isQris
+              ? "The selected destination is not a KOOKA QRIS"
+              : "The selected destination is not a KOOKA bank account",
           );
         }
         const [snapshottedInstruction] = await tx
@@ -176,7 +217,9 @@ export async function recordPaymentForReview(params: {
         const matchesLegacyInstruction =
           reservation.paymentInstructionVersionId ===
           params.paymentInstructionVersionId;
-        if (!snapshottedInstruction && !matchesLegacyInstruction) {
+        // A QRIS added after the booking was made is still a valid
+        // destination: the guest may pay through it at the desk.
+        if (!snapshottedInstruction && !matchesLegacyInstruction && !isQris) {
           throw new AppError(
             "VALIDATION_ERROR",
             "The selected bank account was not offered for this booking",

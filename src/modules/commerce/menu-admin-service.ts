@@ -133,6 +133,8 @@ export async function getMenuAdminOverview(params: {
         versionNumber: menuItemVersions.versionNumber,
         nameId: menuItemVersions.nameId,
         nameEn: menuItemVersions.nameEn,
+        descriptionId: menuItemVersions.descriptionId,
+        descriptionEn: menuItemVersions.descriptionEn,
         priceIdr: menuItemVersions.priceIdr,
         taxProfileVersionId: menuItemVersions.taxProfileVersionId,
         lifecycleStatus: menuItemVersions.lifecycleStatus,

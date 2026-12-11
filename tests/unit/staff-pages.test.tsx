@@ -347,14 +347,13 @@ describe("Step 22A staff server pages", () => {
     expect(html).toContain("Tamu kamar");
     expect(html).toContain("Tagihan kamar");
     expect(html).toContain("Rp55.000");
-    expect(html).toContain("Status order");
+    expect(html).not.toContain("Status order");
     expect(html).toContain("Belum bayar");
     expect(html).toContain("Lunas");
     expect(html.match(/>Cetak Nota</gu)).toHaveLength(1);
-    expect(html).toContain("Baru");
-    expect(html).toContain("Diproses");
+    expect(html).not.toContain("Diproses");
     expect(html).not.toContain("Antrean");
-    expect(html).toContain("Disajikan");
+    expect(html).not.toContain("Disajikan");
     expect(html).toContain("Dibatalkan");
 
     mocks.getActivePermissionCodes.mockResolvedValue(new Set());

@@ -9,6 +9,10 @@ import type {
   PublicLocale,
 } from "../../src/modules/content/contracts";
 import KookaLogo from "../KookaLogo";
+import PaymentMethodTabs, {
+  type GuestPaymentInstruction,
+  isQrisInstruction,
+} from "./PaymentMethodTabs";
 import {
   nextPublicDate,
   publicDateFromToday,
@@ -161,6 +165,7 @@ interface QuoteResponse {
   displayEstimated: boolean;
   expiresAt: string;
   policies: Policy[];
+  paymentMethods?: Array<"BANK_TRANSFER" | "QRIS">;
 }
 
 interface ReservationResponse {
@@ -170,21 +175,8 @@ interface ReservationResponse {
   totalIdr: number;
   requiredPaymentIdr: number;
   paymentDeadlineAt: string | null;
-  paymentInstructions: Array<{
-    paymentInstructionVersionId?: string;
-    bankName: string;
-    accountHolder: string;
-    accountNumber: string;
-    accountNumberLast4: string;
-    instruction: string;
-  }>;
-  paymentInstruction?: {
-    bankName: string;
-    accountHolder: string;
-    accountNumber: string;
-    accountNumberLast4: string;
-    instruction: string;
-  } | null;
+  paymentInstructions: GuestPaymentInstruction[];
+  paymentInstruction?: GuestPaymentInstruction | null;
 }
 
 interface RoomSelection {
@@ -713,10 +705,11 @@ function BookingConfirmation({
     : reservation.paymentInstruction
       ? [reservation.paymentInstruction]
       : [];
+  const hasQris = paymentInstructions.some(isQrisInstruction);
   const message =
     locale === "id"
-      ? `Halo KOOKA, saya sudah melakukan transfer untuk booking ${reservation.bookingCode} sebesar ${money(reservation.requiredPaymentIdr)}. Saya akan mengirimkan bukti transfer pada chat ini.`
-      : `Hello KOOKA, I have transferred ${money(reservation.requiredPaymentIdr)} for booking ${reservation.bookingCode}. I will send the payment proof in this chat.`;
+      ? `Halo KOOKA, saya sudah melakukan pembayaran untuk booking ${reservation.bookingCode} sebesar ${money(reservation.requiredPaymentIdr)}. Saya akan mengirimkan bukti pembayaran pada chat ini.`
+      : `Hello KOOKA, I have paid ${money(reservation.requiredPaymentIdr)} for booking ${reservation.bookingCode}. I will send the payment proof in this chat.`;
   const whatsappUrl = `https://wa.me/6283831455142?text=${encodeURIComponent(message)}`;
   return (
     <main className="booking-page booking-success-page">
@@ -749,8 +742,8 @@ function BookingConfirmation({
               ? "Periksa status terbaru melalui View Booking sebelum melakukan tindakan berikutnya."
               : "Check the latest status through View Booking before taking the next step."
             : locale === "id"
-              ? "Selesaikan transfer sebelum batas waktu, lalu kirim bukti pembayaran ke WhatsApp KOOKA."
-              : "Complete the transfer before the deadline, then send your payment proof to KOOKA via WhatsApp."}
+              ? `Selesaikan ${hasQris ? "pembayaran" : "transfer"} sebelum batas waktu, lalu kirim bukti pembayaran ke WhatsApp KOOKA.`
+              : `Complete the ${hasQris ? "payment" : "transfer"} before the deadline, then send your payment proof to KOOKA via WhatsApp.`}
         </p>
         <PaymentCountdown
           deadlineAt={reservation.paymentDeadlineAt}
@@ -770,7 +763,13 @@ function BookingConfirmation({
         </article>
         <article className="transfer-card">
           <p className="eyebrow">
-            {locale === "id" ? "Transfer bank" : "Bank transfer"}
+            {hasQris
+              ? locale === "id"
+                ? "Pembayaran"
+                : "Payment"
+              : locale === "id"
+                ? "Transfer bank"
+                : "Bank transfer"}
           </p>
           <div className="transfer-amount">
             <small>{locale === "id" ? "Bayar penuh" : "Pay in full"}</small>
@@ -786,26 +785,39 @@ function BookingConfirmation({
               </dd>
             </div>
           </dl>
-          <p className="transfer-choice-label">
-            {locale === "id"
-              ? "Pilih salah satu rekening KOOKA berikut:"
-              : "Choose any KOOKA account below:"}
-          </p>
-          <div className="transfer-account-list">
-            {paymentInstructions.map((instruction, index) => (
-              <div
-                className="transfer-account"
-                key={`${instruction.bankName}-${instruction.accountNumberLast4}-${index}`}
-              >
-                <strong>{instruction.bankName}</strong>
-                <span>{instruction.accountNumber}</span>
-                <small>{instruction.accountHolder}</small>
-                {instruction.instruction ? (
-                  <p>{instruction.instruction}</p>
-                ) : null}
-              </div>
-            ))}
-          </div>
+          <PaymentMethodTabs
+            amountLabel={money(reservation.requiredPaymentIdr)}
+            bookingCode={reservation.bookingCode}
+            instructions={paymentInstructions}
+            locale={locale}
+            renderBankList={(banks) => (
+              <>
+                <p className="transfer-choice-label">
+                  {locale === "id"
+                    ? "Pilih salah satu rekening KOOKA berikut:"
+                    : "Choose any KOOKA account below:"}
+                </p>
+                <div className="transfer-account-list">
+                  {banks.map((instruction, index) => (
+                    <div
+                      className="transfer-account"
+                      key={`${instruction.bankName}-${instruction.accountNumberLast4}-${index}`}
+                    >
+                      <strong>{instruction.bankName}</strong>
+                      <span>{instruction.accountNumber}</span>
+                      <small>
+                        {locale === "id" ? "a.n. " : "Account name: "}
+                        {instruction.accountHolder}
+                      </small>
+                      {instruction.instruction ? (
+                        <p>{instruction.instruction}</p>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          />
         </article>
         <article className="payment-steps-card">
           <p className="eyebrow">
@@ -815,9 +827,13 @@ function BookingConfirmation({
             <li>
               <span>1</span>
               <p>
-                {locale === "id"
-                  ? "Transfer tepat sejumlah tagihan ke salah satu rekening di atas."
-                  : "Transfer the exact amount to any account above."}
+                {hasQris
+                  ? locale === "id"
+                    ? "Bayar tepat sejumlah tagihan lewat transfer bank atau QRIS di atas."
+                    : "Pay the exact amount by bank transfer or QRIS above."
+                  : locale === "id"
+                    ? "Transfer tepat sejumlah tagihan ke salah satu rekening di atas."
+                    : "Transfer the exact amount to any account above."}
               </p>
             </li>
             <li>
@@ -1283,14 +1299,26 @@ export default function BookingResults({ search }: { search: SearchInput }) {
             ))}
             <div className="manual-payment-note">
               <strong>
-                {search.locale === "id"
-                  ? "Pembayaran 100% melalui transfer bank"
-                  : "100% payment by bank transfer"}
+                {quote.paymentMethods?.includes("QRIS")
+                  ? quote.paymentMethods.includes("BANK_TRANSFER")
+                    ? search.locale === "id"
+                      ? "Pembayaran 100% melalui transfer bank atau QRIS"
+                      : "100% payment by bank transfer or QRIS"
+                    : search.locale === "id"
+                      ? "Pembayaran 100% melalui QRIS"
+                      : "100% payment by QRIS"
+                  : search.locale === "id"
+                    ? "Pembayaran 100% melalui transfer bank"
+                    : "100% payment by bank transfer"}
               </strong>
               <p>
-                {search.locale === "id"
-                  ? "Setelah booking dibuat, sistem menampilkan rekening dan kode booking. WhatsApp digunakan setelahnya untuk mengirim bukti bayar."
-                  : "After booking, the system shows the bank account and booking code. WhatsApp is only used afterward to send payment proof."}
+                {quote.paymentMethods?.includes("QRIS")
+                  ? search.locale === "id"
+                    ? "Setelah booking dibuat, sistem menampilkan kode booking, rekening KOOKA, dan kode QRIS. WhatsApp digunakan setelahnya untuk mengirim bukti bayar."
+                    : "After booking, the system shows your booking code, the KOOKA bank account and the QRIS code. WhatsApp is only used afterward to send payment proof."
+                  : search.locale === "id"
+                    ? "Setelah booking dibuat, sistem menampilkan rekening dan kode booking. WhatsApp digunakan setelahnya untuk mengirim bukti bayar."
+                    : "After booking, the system shows the bank account and booking code. WhatsApp is only used afterward to send payment proof."}
               </p>
             </div>
             {quoteError ? <div className="form-error">{quoteError}</div> : null}

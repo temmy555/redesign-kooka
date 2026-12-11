@@ -16,7 +16,7 @@ export default async function StaffHomePage() {
     session.user.id,
     propertyId,
   );
-  if (permissions.has("report.view")) {
+  if (permissions.has("dashboard.view") || permissions.has("report.view")) {
     const data = await getOperationalDashboard({ propertyId, session });
     return <DashboardView initialData={data as unknown as DashboardData} />;
   }

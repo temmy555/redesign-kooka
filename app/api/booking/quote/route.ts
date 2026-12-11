@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { createBookingQuote } from "../../../../src/modules/booking/quote-service";
-import { getPublicCheckoutPolicies } from "../../../../src/modules/booking/public-checkout";
+import {
+  getPublicCheckoutPolicies,
+  getPublicPaymentMethods,
+} from "../../../../src/modules/booking/public-checkout";
 import { AppError, toErrorResponse } from "../../../../src/platform/errors";
 import { getActivePropertyId } from "../../../../src/platform/property";
 
@@ -41,6 +44,7 @@ export async function POST(request: Request) {
       propertyId,
       input.ratePlanCode,
     );
+    const paymentMethods = await getPublicPaymentMethods(propertyId);
     const quote = await createBookingQuote({
       propertyId,
       input,
@@ -50,6 +54,7 @@ export async function POST(request: Request) {
       {
         ...quote,
         policies,
+        paymentMethods,
       },
       { status: 201 },
     );

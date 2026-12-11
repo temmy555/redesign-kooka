@@ -11,7 +11,7 @@ describe("customer booking email templates", () => {
     });
 
     expect(email.text).toBe(
-      "Bukti pembayaran untuk booking KR-260803-3F5632B2A6 telah dicatat. Inventori kamar tetap ditahan selama Front Office melakukan verifikasi.",
+      "Terima kasih atas pembayaran Anda untuk booking KR-260803-3F5632B2A6. Tim Front Office kami sedang memeriksanya, dan kamar Anda tetap kami siapkan selama proses ini.",
     );
     expect(email.html).toContain("KOOKA Residence");
     expect(email.html).toContain("BUKTI PEMBAYARAN DITERIMA");

@@ -32,6 +32,8 @@ test-results/
 *.tsbuildinfo
 
 # Local/generated project artifacts
+# Seed bundles hold staff password hashes and bank account numbers.
+seed/
 graphify-out/
 outputs/
 work/

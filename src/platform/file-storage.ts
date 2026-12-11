@@ -405,8 +405,14 @@ export interface ReadStoredFileResult {
  * adapter. The CMS service must additionally prove that the owning media
  * asset is PUBLISHED before calling it.
  */
+const PUBLIC_FILE_PURPOSES: Record<string, string> = {
+  CMS_MEDIA: "Published CMS media delivery",
+  PAYMENT_QRIS: "Public QRIS payment image delivery",
+};
+
 export async function readPublicStoredFile(
   fileId: string,
+  purpose: "CMS_MEDIA" | "PAYMENT_QRIS" = "CMS_MEDIA",
 ): Promise<ReadStoredFileResult> {
   const db = getDatabase();
   const [file] = await db
@@ -420,7 +426,7 @@ export async function readPublicStoredFile(
     file.purgedAt ||
     file.scanStatus !== "CLEAN" ||
     file.classification !== "PUBLIC_CONTENT" ||
-    file.purpose !== "CMS_MEDIA"
+    file.purpose !== purpose
   ) {
     throw new FileNotAccessibleError(
       `Public stored file ${fileId} is not accessible`,
@@ -434,7 +440,7 @@ export async function readPublicStoredFile(
       actorUserId: null,
       action: "VIEW",
       result: "SUCCESS",
-      reason: "Published CMS media delivery",
+      reason: PUBLIC_FILE_PURPOSES[purpose] ?? "Public file delivery",
     });
   } catch (error) {
     getLogger().error(

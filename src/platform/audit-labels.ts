@@ -1,5 +1,8 @@
 const exactAuditActionLabels: Record<string, string> = {
   "identity.staff.create": "Akun staf dibuat",
+  "identity.staff.update": "Data staf diperbarui",
+  "identity.staff.password.reset": "Kata sandi staf direset",
+  "identity.role_permission.update": "Hak akses role diperbarui",
   "identity.role.grant": "Akses staf diberikan",
   "identity.role.revoke": "Akses staf dicabut",
   "commercial.rate_plan.publish": "Tarif kamar diterbitkan",
@@ -12,6 +15,9 @@ const exactAuditActionLabels: Record<string, string> = {
     "Profil invoice & kuitansi dinonaktifkan",
   "commercial.document_profile.version.create":
     "Profil invoice & kuitansi diperbarui",
+  "commercial.menu.stock.add": "Stok F&B ditambah",
+  "commercial.menu.stock.correct": "Stok F&B dikoreksi",
+  "commercial.menu.stock.tracking.set": "Pantau stok F&B diperbarui",
   ROOM_MARKED_READY: "Kamar ditandai siap",
   ROOM_CLEANING_STARTED: "Pembersihan kamar dimulai",
   ROOM_RETURNED_TO_SERVICE: "Kamar kembali tersedia",

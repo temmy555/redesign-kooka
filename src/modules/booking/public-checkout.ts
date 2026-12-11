@@ -19,6 +19,23 @@ function isEffective(
   return row.effectiveFrom <= at && (!row.effectiveTo || row.effectiveTo > at);
 }
 
+/** Which payment methods a guest will be offered after booking. */
+export async function getPublicPaymentMethods(propertyId: string) {
+  const instructions = await resolveActivePaymentInstructions(
+    getDatabase(),
+    propertyId,
+    new Date(),
+  );
+  const methods = new Set(
+    instructions.map((instruction) =>
+      instruction.method === "QRIS" ? "QRIS" : "BANK_TRANSFER",
+    ),
+  );
+  return (["BANK_TRANSFER", "QRIS"] as const).filter((method) =>
+    methods.has(method),
+  );
+}
+
 export async function getPublicCheckoutPolicies(
   propertyId: string,
   ratePlanCode: string,

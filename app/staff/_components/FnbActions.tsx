@@ -28,9 +28,9 @@ import FnbDialog from "./FnbDialog";
 import FnbOrderList, {
   canPrintOrder,
   idr,
-  type PosStatus,
 } from "./FnbOrderList";
 import FnbReceiptPrint from "./FnbReceiptPrint";
+import StaffNotice, { type StaffNoticeMessage } from "./StaffNotice";
 import { KookaSelect, MoneyInput } from "./FormControls";
 
 type RoomGuest = {
@@ -98,6 +98,7 @@ export default function FnbActions({
     error?: boolean;
     message: string;
   } | null>(null);
+  const [success, setSuccess] = useState<StaffNoticeMessage>(null);
   const operation = useRef(false);
   const requestKeys = useRef(new Map<string, string>());
   const nextLine = useRef(0);
@@ -363,7 +364,7 @@ export default function FnbActions({
     void run(async () => {
       const order = await saveDraft(customer);
       setDialog(null);
-      setNotice({ message: `${order.orderCode} berhasil disimpan.` });
+      setSuccess({ tone: "success", message: `${order.orderCode} berhasil disimpan.` });
       if (settlement === "STANDALONE" && order.orderTotalIdr > 0)
         router.push("/staff/fnb?view=orders&payment=UNPAID");
       else router.push("/staff/fnb?view=orders");
@@ -429,18 +430,6 @@ export default function FnbActions({
     });
   }
 
-  function changeStatus(order: FoodOrderListItem, next: PosStatus) {
-    void run(async () => {
-      await send({
-        action: "TRANSITION_ORDER",
-        foodOrderId: order.id,
-        toStatus: next,
-      });
-      setNotice({ message: `Status ${order.orderCode} diperbarui.` });
-      refresh(() => router.refresh());
-    });
-  }
-
   function cancelOrder(event: FormEvent) {
     event.preventDefault();
     if (dialog?.kind !== "cancel" || cancelReason.trim().length < 3) return;
@@ -455,7 +444,8 @@ export default function FnbActions({
         reason: cancelReason.trim(),
       });
       setDialog(null);
-      setNotice({
+      setSuccess({
+        tone: "success",
         message: [
           `${order.orderCode} dibatalkan.`,
           result.returnedStockUnits
@@ -474,6 +464,7 @@ export default function FnbActions({
 
   return (
     <div className={pos.workspace}>
+      <StaffNotice notice={success} onDismiss={() => setSuccess(null)} />
       <header className={pos.pageHeader}>
         <div className={pos.brand}>
           <strong>KOOKA</strong>
@@ -824,7 +815,6 @@ export default function FnbActions({
           onDetails={(order) => open({ kind: "details", order })}
           onPay={beginPayment}
           onPrint={(orderId) => open({ kind: "receipt", orderId })}
-          onStatus={changeStatus}
           pagination={history.pagination}
           payment={payment}
           search={search}
@@ -937,24 +927,22 @@ export default function FnbActions({
               </label>
               <label className={pos.checkoutField}>
                 Metode pembayaran
-                <select
+                <KookaSelect
                   disabled={working}
-                  value={method}
-                  onChange={(event) => {
-                    const nextMethod = event.target.value as FnbPaymentMethod;
+                  onChange={(next) => {
+                    const nextMethod = next as FnbPaymentMethod;
                     setMethod(nextMethod);
                     if (nextMethod !== "EDC") {
                       setEdcBankName("");
                       setEdcCardLast4("");
                     }
                   }}
-                >
-                  {fnbPaymentMethods.map((option) => (
-                    <option key={option} value={option}>
-                      {fnbPaymentLabel(option)}
-                    </option>
-                  ))}
-                </select>
+                  options={fnbPaymentMethods.map((option) => ({
+                    value: option,
+                    label: fnbPaymentLabel(option),
+                  }))}
+                  value={method}
+                />
               </label>
               {method === "CASH" ? (
                 <>
@@ -1059,7 +1047,7 @@ export default function FnbActions({
                   }
                   type="button"
                 >
-                  Nota RawBT
+                  Cetak Nota
                 </button>
               ) : null}
               {["ENTERED", "ACCEPTED", "PREPARING", "READY"].includes(

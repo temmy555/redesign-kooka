@@ -159,7 +159,7 @@ export const payments = pgTable(
     index("ix_payments_created").on(table.createdAt),
     check("ck_payment_amount", sql`${table.amountIdr} > 0 and ${table.currency} = 'IDR'`),
     check("ck_payment_status", sql`${table.status} in ('PENDING_VERIFICATION', 'VERIFIED', 'REJECTED', 'VOIDED')`),
-    check("ck_payment_method", sql`${table.method} in ('BANK_TRANSFER', 'CASH', 'PAY_AT_CHECKIN', 'PAY_AT_CHECKOUT', 'OTHER')`),
+    check("ck_payment_method", sql`${table.method} in ('BANK_TRANSFER', 'QRIS', 'CASH', 'PAY_AT_CHECKIN', 'PAY_AT_CHECKOUT', 'OTHER')`),
   ],
 );
 

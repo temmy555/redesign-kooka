@@ -362,26 +362,44 @@ export function ReasonDialog({
   );
 }
 
+/**
+ * The app's dropdown. Controlled (`value` + `onChange`) or, inside a plain
+ * form read with FormData, uncontrolled (`name` + `defaultValue`); `required`
+ * blocks submit until something is picked, like a native select.
+ */
 export function KookaSelect({
   ariaLabel,
+  defaultValue,
   disabled = false,
   emptyMessage = "Belum ada pilihan tersedia",
+  id,
+  name,
   onChange,
   options,
   placeholder = "Pilih opsi",
-  value,
+  required = false,
+  value: controlledValue,
 }: {
-  ariaLabel: string;
+  ariaLabel?: string;
+  defaultValue?: string;
   disabled?: boolean;
   emptyMessage?: string;
-  onChange: (value: string) => void;
+  id?: string;
+  name?: string;
+  onChange?: (value: string) => void;
   options: SelectOption[];
   placeholder?: string;
-  value: string;
+  required?: boolean;
+  value?: string;
 }) {
   const listboxId = useId();
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
+  const [uncontrolledValue, setUncontrolledValue] = useState(
+    defaultValue ?? "",
+  );
+  const value = controlledValue ?? uncontrolledValue;
   const selected = options.find((option) => option.value === value);
   const enabledOptions = options.filter((option) => !option.disabled);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -403,8 +421,10 @@ export function KookaSelect({
 
   function choose(option: SelectOption) {
     if (option.disabled) return;
-    onChange(option.value);
+    if (controlledValue === undefined) setUncontrolledValue(option.value);
+    onChange?.(option.value);
     setOpen(false);
+    triggerRef.current?.focus();
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
@@ -436,6 +456,19 @@ export function KookaSelect({
 
   return (
     <div className={styles.selectControl} ref={wrapperRef}>
+      {name || required ? (
+        <input
+          aria-hidden="true"
+          className={styles.selectValue}
+          disabled={disabled}
+          name={name}
+          onChange={() => undefined}
+          onFocus={() => triggerRef.current?.focus()}
+          required={required}
+          tabIndex={-1}
+          value={value}
+        />
+      ) : null}
       <button
         aria-controls={listboxId}
         aria-expanded={open}
@@ -443,6 +476,8 @@ export function KookaSelect({
         aria-label={ariaLabel}
         className={`${styles.selectTrigger} ${open ? styles.selectTriggerOpen : ""}`}
         disabled={disabled}
+        id={id}
+        ref={triggerRef}
         onClick={() => (open ? setOpen(false) : openMenu())}
         onKeyDown={handleKeyDown}
         type="button"
@@ -456,7 +491,7 @@ export function KookaSelect({
       </button>
       {open ? (
         <div
-          aria-label={ariaLabel}
+          aria-label={ariaLabel ?? selected?.label ?? placeholder}
           className={styles.selectMenu}
           id={listboxId}
           role="listbox"

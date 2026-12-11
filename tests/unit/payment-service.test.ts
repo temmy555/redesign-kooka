@@ -116,6 +116,7 @@ describe("manual booking payment service", () => {
   it("records payment evidence and queues the review notification", async () => {
     mocks.select
       .mockReturnValueOnce(chain([reservation]))
+      .mockReturnValueOnce(chain([{ method: "BANK_TRANSFER" }]))
       .mockReturnValueOnce(chain([{ paymentInstructionVersionId: U4 }]))
       .mockReturnValueOnce(chain([{ id: U4 }]));
     mocks.insert
@@ -146,6 +147,52 @@ describe("manual booking payment service", () => {
     });
     expect(mocks.enqueueOutboxEvent).toHaveBeenCalledOnce();
     expect(mocks.recordAuditEvent).toHaveBeenCalledOnce();
+  });
+
+  it("records a QRIS payment against a KOOKA QRIS added after booking", async () => {
+    mocks.select
+      .mockReturnValueOnce(chain([reservation]))
+      .mockReturnValueOnce(chain([{ method: "QRIS" }]))
+      .mockReturnValueOnce(chain([]))
+      .mockReturnValueOnce(chain([{ id: U4 }]));
+    mocks.insert
+      .mockReturnValueOnce(
+        chain([{ id: U3, paymentCode: payment.paymentCode }]),
+      )
+      .mockReturnValueOnce(chain())
+      .mockReturnValueOnce(chain([{ id: U2 }]));
+
+    const result = await recordPaymentForReview({
+      propertyId: U1,
+      session,
+      reservationId: U2,
+      amountIdr: 500000,
+      method: "QRIS",
+      paymentInstructionVersionId: U3,
+      receivedAt: new Date("2026-08-02T08:00:00.000Z"),
+      idempotencyKey: "payment-qris-1",
+    });
+
+    expect(result).toMatchObject({ status: "PENDING_VERIFICATION" });
+  });
+
+  it("rejects a bank transfer recorded against a QRIS destination", async () => {
+    mocks.select
+      .mockReturnValueOnce(chain([reservation]))
+      .mockReturnValueOnce(chain([{ method: "QRIS" }]));
+
+    await expect(
+      recordPaymentForReview({
+        propertyId: U1,
+        session,
+        reservationId: U2,
+        amountIdr: 500000,
+        method: "BANK_TRANSFER",
+        paymentInstructionVersionId: U3,
+        receivedAt: new Date("2026-08-02T08:00:00.000Z"),
+        idempotencyKey: "payment-wrong-destination",
+      }),
+    ).rejects.toThrow("not a KOOKA bank account");
   });
 
   it("allows a completed booking to settle an outstanding open folio", async () => {

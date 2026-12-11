@@ -35,8 +35,8 @@ export function buildBookingStatusEmail(input: {
       : `Booking terkonfirmasi ${input.bookingCode}`;
   const text = recorded
     ? isEnglish
-      ? `We recorded payment evidence for booking ${input.bookingCode}. Your room inventory remains held while Front Office verifies it.`
-      : `Bukti pembayaran untuk booking ${input.bookingCode} telah dicatat. Inventori kamar tetap ditahan selama Front Office melakukan verifikasi.`
+      ? `Thank you for your payment for booking ${input.bookingCode}. Our Front Office team is now reviewing it, and your room remains reserved for you in the meantime.`
+      : `Terima kasih atas pembayaran Anda untuk booking ${input.bookingCode}. Tim Front Office kami sedang memeriksanya, dan kamar Anda tetap kami siapkan selama proses ini.`
     : isEnglish
       ? `Payment has been verified and booking ${input.bookingCode} is confirmed.`
       : `Pembayaran telah diverifikasi dan booking ${input.bookingCode} telah terkonfirmasi.`;
@@ -56,8 +56,8 @@ export function buildBookingStatusEmail(input: {
       : "Pemesanan Anda telah terkonfirmasi.";
   const detail = recorded
     ? isEnglish
-      ? "Your selected room inventory remains reserved during Front Office verification. No further action is required unless our team contacts you."
-      : "Kamar yang Anda pilih tetap kami tahan selama proses verifikasi Front Office. Tidak ada tindakan lain yang diperlukan kecuali tim kami menghubungi Anda."
+      ? "We will send you a confirmation email as soon as the review is complete. There is nothing else you need to do, and we look forward to welcoming you to KOOKA Residence Surabaya."
+      : "Kami akan mengirimkan email konfirmasi segera setelah pemeriksaan selesai. Anda tidak perlu melakukan apa pun lagi, dan kami menantikan kedatangan Anda di KOOKA Residence Surabaya."
     : isEnglish
       ? "Thank you for choosing KOOKA Residence Surabaya. We look forward to welcoming you."
       : "Terima kasih telah memilih KOOKA Residence Surabaya. Kami menantikan kedatangan Anda.";

@@ -5,6 +5,10 @@ import { FormEvent, useState } from "react";
 
 import KookaLogo from "../../KookaLogo";
 import PaymentCountdown from "../PaymentCountdown";
+import PaymentMethodTabs, {
+  type GuestPaymentInstruction,
+  isQrisInstruction,
+} from "../PaymentMethodTabs";
 
 interface BookingDetail {
   bookingCode: string;
@@ -32,19 +36,8 @@ interface BookingDetail {
     amountIdr: number;
     receivedAt: string | null;
   }>;
-  paymentInstructions: Array<{
-    paymentInstructionVersionId?: string;
-    bankName: string;
-    accountHolder: string;
-    accountNumber: string;
-    instruction: string;
-  }>;
-  paymentInstruction?: {
-    bankName: string;
-    accountHolder: string;
-    accountNumber: string;
-    instruction: string;
-  } | null;
+  paymentInstructions: GuestPaymentInstruction[];
+  paymentInstruction?: GuestPaymentInstruction | null;
   whatsappUrl: string | null;
 }
 
@@ -54,7 +47,7 @@ interface StatusPresentation {
   title: string;
   message: string;
   detail: string;
-  seal: string;
+  fact: { label: string; value: string; note?: string } | null;
 }
 
 function money(value: number) {
@@ -123,7 +116,11 @@ function statusPresentation(
         locale === "id"
           ? `Kami menunggu kedatangan Anda di KOOKA Residence pada ${arrivalDate}.`
           : `We look forward to welcoming you to KOOKA Residence on ${arrivalDate}.`,
-      seal: locale === "id" ? "Siap menginap" : "Ready for your stay",
+      fact: {
+        label: "Check-in",
+        value: arrivalDate,
+        note: locale === "id" ? "Mulai pukul 14.00 WIB" : "From 2:00 pm WIB",
+      },
     };
   }
   if (confirmed) {
@@ -142,7 +139,11 @@ function statusPresentation(
         locale === "id"
           ? `Kami menunggu kedatangan Anda di KOOKA Residence pada ${arrivalDate}.`
           : `We look forward to welcoming you to KOOKA Residence on ${arrivalDate}.`,
-      seal: locale === "id" ? "Terkonfirmasi" : "Confirmed",
+      fact: {
+        label: "Check-in",
+        value: arrivalDate,
+        note: locale === "id" ? "Mulai pukul 14.00 WIB" : "From 2:00 pm WIB",
+      },
     };
   }
   if (paymentUnderReview) {
@@ -161,7 +162,11 @@ function statusPresentation(
         locale === "id"
           ? "Buka halaman ini kembali untuk melihat status terbaru."
           : "Return to this page to see the latest status.",
-      seal: locale === "id" ? "Sedang diverifikasi" : "Under review",
+      fact: {
+        label: locale === "id" ? "Pembayaran" : "Payment",
+        value: money(booking.requiredPaymentIdr),
+        note: locale === "id" ? "Sedang diverifikasi" : "Being verified",
+      },
     };
   }
   if (
@@ -184,7 +189,7 @@ function statusPresentation(
           ? "Hubungi Front Office jika Anda memerlukan bantuan lebih lanjut."
           : "Contact Front Office if you need further assistance.",
       detail: "",
-      seal: statusLabel(booking.reservationStatus, locale),
+      fact: null,
     };
   }
   return {
@@ -196,13 +201,16 @@ function statusPresentation(
         : "Complete your payment.",
     message:
       locale === "id"
-        ? "Transfer sesuai nominal sebelum batas waktu, lalu kirim bukti melalui WhatsApp."
-        : "Transfer the exact amount before the deadline, then send proof through WhatsApp.",
-    detail:
-      locale === "id"
-        ? "Kamar masih ditahan selama batas pembayaran masih berlaku."
-        : "Your room remains held while the payment window is active.",
-    seal: statusLabel(booking.reservationStatus, locale),
+        ? "Bayar sesuai nominal sebelum batas waktu, lalu kirim bukti pembayaran melalui WhatsApp. Kamar Anda tetap kami tahan sampai batas waktu tersebut."
+        : "Pay the exact amount before the deadline, then send your payment proof through WhatsApp. Your room stays on hold until then.",
+    detail: "",
+    fact: booking.paymentDeadlineAt
+      ? {
+          label: locale === "id" ? "Bayar sebelum" : "Pay by",
+          value: `${dateTime(booking.paymentDeadlineAt, locale)} WIB`,
+          note: money(booking.requiredPaymentIdr),
+        }
+      : null,
   };
 }
 
@@ -286,7 +294,7 @@ export default function BookingLookup({
           />
         </Link>
         <Link className="booking-back" href="/">
-          ← {locale === "id" ? "Kembali" : "Back"}
+          ← {locale === "id" ? "Kembali ke KOOKA" : "Back to KOOKA"}
         </Link>
       </header>
       <section className="lookup-hero">
@@ -346,19 +354,27 @@ export default function BookingLookup({
             className={`lookup-status-banner lookup-status-${presentation.variant}`}
             aria-live="polite"
           >
-            <div className="lookup-status-icon" aria-hidden="true">
-              {presentation.variant === "confirmed" ? "✓" : "●"}
-            </div>
             <div className="lookup-status-copy">
               <p>{presentation.eyebrow}</p>
               <h2>{presentation.title}</h2>
-              <strong>{presentation.message}</strong>
-              {presentation.detail ? <span>{presentation.detail}</span> : null}
+              <span className="lookup-status-message">
+                {presentation.message}
+              </span>
+              {presentation.detail ? (
+                <small>{presentation.detail}</small>
+              ) : null}
             </div>
-            <div className="lookup-status-seal">
-              <span>{presentation.variant === "confirmed" ? "✓" : ""}</span>
-              <strong>{presentation.seal}</strong>
-            </div>
+            {presentation.fact ? (
+              <dl className="lookup-status-fact">
+                <dt>{presentation.fact.label}</dt>
+                <dd>{presentation.fact.value}</dd>
+                {presentation.fact.note ? (
+                  <dd className="lookup-status-fact-note">
+                    {presentation.fact.note}
+                  </dd>
+                ) : null}
+              </dl>
+            ) : null}
           </div>
 
           <div className="lookup-result-heading">
@@ -436,7 +452,7 @@ export default function BookingLookup({
                       }
                     />
                   ) : null}
-                  <p>
+                  <p className="lookup-deadline">
                     {locale === "id" ? "Batas pembayaran" : "Payment deadline"}:{" "}
                     {dateTime(booking.paymentDeadlineAt, locale)} WIB
                   </p>
@@ -481,28 +497,47 @@ export default function BookingLookup({
             ) : paymentWindowOpen && paymentInstructions.length ? (
               <article className="lookup-bank">
                 <p className="eyebrow">
-                  {locale === "id"
-                    ? "Instruksi transfer"
-                    : "Transfer instructions"}
+                  {paymentInstructions.some(isQrisInstruction)
+                    ? locale === "id"
+                      ? "Instruksi pembayaran"
+                      : "Payment instructions"
+                    : locale === "id"
+                      ? "Instruksi transfer"
+                      : "Transfer instructions"}
                 </p>
-                <p>
-                  {locale === "id"
-                    ? "Transfer ke salah satu rekening berikut."
-                    : "Transfer to any account below."}
-                </p>
-                <div className="lookup-bank-list">
-                  {paymentInstructions.map((instruction, index) => (
-                    <div
-                      className="lookup-bank-account"
-                      key={`${instruction.bankName}-${instruction.accountNumber}-${index}`}
-                    >
-                      <strong>{instruction.bankName}</strong>
-                      <span>{instruction.accountNumber}</span>
-                      <p>{instruction.accountHolder}</p>
-                      <small>{instruction.instruction}</small>
-                    </div>
-                  ))}
-                </div>
+                <PaymentMethodTabs
+                  amountLabel={money(booking.requiredPaymentIdr)}
+                  bookingCode={booking.bookingCode}
+                  instructions={paymentInstructions}
+                  locale={locale}
+                  renderBankList={(banks) => (
+                    <>
+                      <p>
+                        {locale === "id"
+                          ? "Transfer ke salah satu rekening berikut."
+                          : "Transfer to any account below."}
+                      </p>
+                      <div className="lookup-bank-list">
+                        {banks.map((instruction, index) => (
+                          <div
+                            className="lookup-bank-account"
+                            key={`${instruction.bankName}-${instruction.accountNumber}-${index}`}
+                          >
+                            <strong>{instruction.bankName}</strong>
+                            <span>{instruction.accountNumber}</span>
+                            <small>
+                              {locale === "id" ? "a.n. " : "Account name: "}
+                              {instruction.accountHolder}
+                            </small>
+                            {instruction.instruction ? (
+                              <p>{instruction.instruction}</p>
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                />
                 {booking.whatsappUrl ? (
                   <a
                     className="button whatsapp-button"

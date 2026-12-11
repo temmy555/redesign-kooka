@@ -9,7 +9,7 @@ import {
   reportExports,
 } from "../../db/schema";
 import { recordAuditEvent } from "../../platform/audit";
-import { requirePermission } from "../../platform/authorization";
+import { hasPermission, requirePermission } from "../../platform/authorization";
 import { getBusinessDate } from "../../platform/clock";
 import { AppError } from "../../platform/errors";
 import {
@@ -38,22 +38,22 @@ const EXCEL_REPORT_COLUMNS: Record<
   DAILY_OPERATIONS: [
     { key: "bookingCode", label: "Kode booking", width: 24 },
     { key: "reservationStatus", label: "Status booking", width: 18 },
-    { key: "roomLine", label: "Baris kamar", width: 12, numeric: true },
+    { key: "roomLine", label: "Urutan kamar dalam booking", width: 26, numeric: true },
     { key: "checkInDate", label: "Check-in", width: 14 },
     { key: "checkoutDate", label: "Check-out", width: 14 },
     { key: "lineStatus", label: "Status kamar", width: 18 },
-    { key: "guestName", label: "Nama tamu (disamarkan)", width: 28 },
+    { key: "guestName", label: "Nama tamu", width: 28 },
     { key: "stayStatus", label: "Status menginap", width: 18 },
     { key: "roomNumber", label: "Nomor kamar", width: 14 },
   ],
   BOOKINGS: [
     { key: "bookingCode", label: "Kode booking", width: 24 },
     { key: "reservationStatus", label: "Status booking", width: 18 },
-    { key: "roomLine", label: "Baris kamar", width: 12, numeric: true },
+    { key: "roomLine", label: "Urutan kamar dalam booking", width: 26, numeric: true },
     { key: "checkInDate", label: "Check-in", width: 14 },
     { key: "checkoutDate", label: "Check-out", width: 14 },
     { key: "lineStatus", label: "Status kamar", width: 18 },
-    { key: "guestName", label: "Nama tamu (disamarkan)", width: 28 },
+    { key: "guestName", label: "Nama tamu", width: 28 },
     { key: "stayStatus", label: "Status menginap", width: 18 },
     { key: "roomNumber", label: "Nomor kamar", width: 14 },
   ],
@@ -128,7 +128,14 @@ export async function getOperationalDashboard(params: {
   rangeEnd?: string;
   now?: Date;
 }) {
-  await requirePermission(params.session, params.propertyId, "report.view");
+  if (
+    !(await hasPermission(
+      params.session.user.id,
+      params.propertyId,
+      "dashboard.view",
+    ))
+  )
+    await requirePermission(params.session, params.propertyId, "report.view");
   const now = params.now ?? new Date();
   const businessDate = params.businessDate ?? getBusinessDate(now);
   const rangeStart = params.rangeStart ?? businessDate;
@@ -735,6 +742,7 @@ async function loadExportRows(
     reportCode: ReportCode;
     rangeStart: string;
     rangeEnd: string;
+    showSensitive: boolean;
   },
 ): Promise<Array<Record<string, unknown>>> {
   if (
@@ -753,6 +761,7 @@ async function loadExportRows(
         and rr.checkout_date>${params.rangeStart}::date order by rr.check_in_date,r.booking_code,rr.line_number
       limit ${EXPORT_MAX_ROWS + 1}
     `);
+    if (params.showSensitive) return result.rows;
     return result.rows.map((row) => ({
       ...row,
       guestName: maskNameForExport(String(row.guestName ?? "")),
@@ -799,22 +808,34 @@ export async function createExcelReportExport(params: {
 }) {
   await requirePermission(params.session, params.propertyId, "report.export");
   validateDateRange(params.rangeStart, params.rangeEnd, EXPORT_MAX_DAYS);
+  // Nama tamu lengkap hanya untuk role dengan izin export data pribadi
+  // (Owner secara bawaan); role lain tetap menerima nama yang disamarkan.
+  const showSensitive = await hasPermission(
+    params.session.user.id,
+    params.propertyId,
+    "data.export",
+  );
+  const privacy = showSensitive ? "FULL" : "MASKED";
   return withIdempotency(
     {
       scope: "reporting.excel.export",
       key: params.idempotencyKey,
-      requestHash: stableRequestHash(params),
+      requestHash: stableRequestHash({ ...params, privacy }),
       ownerUserId: params.session.user.id,
       ttlMs: 15 * 60 * 1000,
     },
     async (tx) => {
-      const rows = await loadExportRows(tx, params);
+      const rows = await loadExportRows(tx, { ...params, showSensitive });
       if (rows.length > EXPORT_MAX_ROWS)
         throw new AppError(
           "VALIDATION_ERROR",
           `Export exceeds ${EXPORT_MAX_ROWS} rows; use a smaller range`,
         );
-      const columns = EXCEL_REPORT_COLUMNS[params.reportCode];
+      const columns = EXCEL_REPORT_COLUMNS[params.reportCode].map((column) =>
+        column.key === "guestName" && !showSensitive
+          ? { ...column, label: "Nama tamu (disamarkan)" }
+          : column,
+      );
       const excelRows = rows.map((row) =>
         columns.map((column) => {
           const value = row[column.key];
@@ -837,7 +858,7 @@ export async function createExcelReportExport(params: {
           filters: {
             rangeStart: params.rangeStart,
             rangeEnd: params.rangeEnd,
-            privacy: "MASKED",
+            privacy,
           },
           metricVersion: REPORT_METRIC_VERSION,
           dataAsOf: generatedAt,
@@ -864,7 +885,7 @@ export async function createExcelReportExport(params: {
             rangeStart: params.rangeStart,
             rangeEnd: params.rangeEnd,
             rowCount: rows.length,
-            privacy: "MASKED",
+            privacy,
           },
           result: "SUCCESS",
         },
@@ -878,7 +899,7 @@ export async function createExcelReportExport(params: {
           filename: `kooka-${params.reportCode.toLowerCase().replaceAll("_", "-")}-${params.rangeStart}-${params.rangeEnd}.xlsx`,
           sheetName: EXCEL_REPORT_TITLES[params.reportCode].slice(0, 31),
           title: EXCEL_REPORT_TITLES[params.reportCode],
-          subtitle: `Periode ${params.rangeStart} sampai ${params.rangeEnd} · Asia/Jakarta · data sensitif disamarkan`,
+          subtitle: `Periode ${params.rangeStart} sampai ${params.rangeEnd}`,
           headers: columns.map((column) => column.label),
           columnWidths: columns.map((column) => column.width),
           rows: excelRows,

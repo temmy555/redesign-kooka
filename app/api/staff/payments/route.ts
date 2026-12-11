@@ -30,6 +30,7 @@ const schema = z.discriminatedUnion("action", [
     amountIdr: z.number().int().positive(),
     method: z.enum([
       "BANK_TRANSFER",
+      "QRIS",
       "CASH",
       "PAY_AT_CHECKIN",
       "PAY_AT_CHECKOUT",

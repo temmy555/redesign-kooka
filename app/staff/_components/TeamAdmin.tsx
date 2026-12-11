@@ -9,9 +9,9 @@ import {
   type FormEvent,
 } from "react";
 
-import { ActionDialog } from "./FormControls";
+import { ActionDialog, KookaSelect } from "./FormControls";
 import PaginationControls from "./PaginationControls";
-import type { StaffNoticeMessage } from "./StaffNotice";
+import StaffNotice, { type StaffNoticeMessage } from "./StaffNotice";
 import {
   human,
   internalCode,
@@ -39,7 +39,10 @@ const teamSections = [
   { key: "audit", label: "Riwayat audit" },
 ] as const;
 
-type Editor = { mode: "create" } | { mode: "access"; userId: string };
+type Editor =
+  | { mode: "create" }
+  | { mode: "edit"; userId: string }
+  | { mode: "access"; userId: string };
 type AuditPage = {
   rows: JsonRecord[];
   pagination: PaginationMeta;
@@ -131,12 +134,18 @@ export default function TeamAdmin({
   const [revoke, setRevoke] = useState<RevokeTarget | null>(null);
   const [revokeReason, setRevokeReason] = useState("");
   const [revokeError, setRevokeError] = useState("");
+  const [resetError, setResetError] = useState("");
+  const [resetKey, setResetKey] = useState(0);
   const revokeTrigger = useRef<HTMLButtonElement>(null);
 
   const team = rowsOf(data.team);
   const grants = rowsOf(data.grants);
   const selected =
     editor?.mode === "access"
+      ? team.find((person) => person.userId === editor.userId)
+      : undefined;
+  const editing =
+    editor?.mode === "edit"
       ? team.find((person) => person.userId === editor.userId)
       : undefined;
   const selectedGrants = selected
@@ -169,6 +178,7 @@ export default function TeamAdmin({
     setGrantCode("");
     setGrantReason("");
     setFeedback(null);
+    setResetError("");
     setEditor(next);
   }
 
@@ -239,6 +249,71 @@ export default function TeamAdmin({
       });
       listHeading.current?.focus();
     }, showError);
+  }
+
+  function updateStaff(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editing) return;
+    const fields = new FormData(event.currentTarget);
+    const name = String(fields.get("name") ?? "").trim();
+    const email = String(fields.get("email") ?? "").trim();
+    const displayName = String(fields.get("displayName") ?? "").trim();
+    const employeeCode = String(fields.get("employeeCode") ?? "").trim();
+    const self = editing.userId === currentUserId;
+    const employmentStatus = self
+      ? "ACTIVE"
+      : String(fields.get("employmentStatus") ?? "ACTIVE");
+    void mutate(async () => {
+      if (name.length < 2)
+        throw new Error("Nama staf perlu berisi minimal 2 karakter.");
+      if (!employeeCode) throw new Error("Kode staf wajib diisi.");
+      const reason = optionalReason(
+        String(fields.get("reason") ?? ""),
+        "Perubahan data staf",
+      );
+      await post("/api/staff/admin/users", {
+        action: "UPDATE_STAFF",
+        targetUserId: String(editing.userId),
+        name,
+        email,
+        displayName: displayName || undefined,
+        employeeCode,
+        employmentStatus,
+        reason,
+      });
+      setEditor(null);
+      setFeedback({
+        tone: "success",
+        message: `Data staf ${displayName || name} berhasil diperbarui.`,
+      });
+      listHeading.current?.focus();
+    }, showError);
+  }
+
+  function resetPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editing) return;
+    const fields = new FormData(event.currentTarget);
+    const password = String(fields.get("password") ?? "");
+    const self = editing.userId === currentUserId;
+    const name = personName(editing);
+    setResetError("");
+    void mutate(async () => {
+      if (password.length < 12)
+        throw new Error("Kata sandi baru minimal 12 karakter.");
+      await post("/api/staff/admin/users", {
+        action: "RESET_STAFF_PASSWORD",
+        targetUserId: String(editing.userId),
+        password,
+      });
+      setResetKey((current) => current + 1);
+      setFeedback({
+        tone: "success",
+        message: self
+          ? "Kata sandi Anda berhasil diganti."
+          : `Kata sandi ${name} berhasil direset. ${name} perlu masuk lagi dengan kata sandi baru.`,
+      });
+    }, setResetError);
   }
 
   function grantRole(event: FormEvent<HTMLFormElement>) {
@@ -329,14 +404,13 @@ export default function TeamAdmin({
         aria-labelledby={`${id}-staff-tab`}
         hidden={section !== "staff"}
       >
-        {feedback?.tone === "success" ? (
-          <p className={styles.feedback} role="status">
-            {feedback.message}
-          </p>
-        ) : null}
+        <StaffNotice
+          notice={feedback?.tone === "success" ? feedback : null}
+          onDismiss={() => setFeedback(null)}
+        />
         <div
           className={styles.columns}
-          data-editor={Boolean(editor?.mode === "create" || selected)}
+          data-editor={Boolean(editor?.mode === "create" || selected || editing)}
         >
           <section
             className={styles.listPanel}
@@ -433,22 +507,38 @@ export default function TeamAdmin({
                           )}
                         </div>
                       </div>
-                      {canManageRoles && !self ? (
+                      <div className={styles.rowActions}>
                         <button
                           className={styles.secondary}
-                          aria-label={`Atur akses ${name}`}
+                          aria-label={`Edit ${name}`}
                           disabled={saving}
                           onClick={(event) =>
                             openEditor(
-                              { mode: "access", userId: String(person.userId) },
+                              { mode: "edit", userId: String(person.userId) },
                               event.currentTarget,
                             )
                           }
                           type="button"
                         >
-                          Atur akses
+                          Edit
                         </button>
-                      ) : null}
+                        {canManageRoles && !self ? (
+                          <button
+                            className={styles.secondary}
+                            aria-label={`Atur akses ${name}`}
+                            disabled={saving}
+                            onClick={(event) =>
+                              openEditor(
+                                { mode: "access", userId: String(person.userId) },
+                                event.currentTarget,
+                              )
+                            }
+                            type="button"
+                          >
+                            Atur akses
+                          </button>
+                        ) : null}
+                      </div>
                     </li>
                   );
                 })}
@@ -479,6 +569,35 @@ export default function TeamAdmin({
                 busy={saving}
                 onCancel={closeEditor}
                 onSubmit={createStaff}
+              />
+            </section>
+          ) : null}
+          {editing ? (
+            <section
+              className={styles.editorPanel}
+              aria-labelledby={`${id}-edit-title`}
+            >
+              <header className={styles.editorHeader}>
+                <h3 id={`${id}-edit-title`} ref={editorHeading} tabIndex={-1}>
+                  Edit staf
+                </h3>
+                <p>{String(editing.email ?? "")}</p>
+              </header>
+              <EditStaffForm
+                busy={saving}
+                error={feedback?.tone === "error" ? feedback.message : ""}
+                key={String(editing.userId)}
+                onCancel={closeEditor}
+                onSubmit={updateStaff}
+                person={editing}
+                self={editing.userId === currentUserId}
+              />
+              <ResetPasswordForm
+                busy={saving}
+                error={resetError}
+                key={`${String(editing.userId)}:${resetKey}`}
+                onSubmit={resetPassword}
+                self={editing.userId === currentUserId}
               />
             </section>
           ) : null}
@@ -545,18 +664,16 @@ export default function TeamAdmin({
                   <fieldset className={styles.fields} disabled={saving}>
                     <label>
                       Tambah akses
-                      <select
+                      <KookaSelect
+                        onChange={setGrantCode}
+                        options={grantOptions.map((role) => ({
+                          value: role.code,
+                          label: role.label,
+                        }))}
+                        placeholder="Pilih akses"
                         required
                         value={grantCode}
-                        onChange={(event) => setGrantCode(event.target.value)}
-                      >
-                        <option value="">Pilih akses</option>
-                        {grantOptions.map((role) => (
-                          <option value={role.code} key={role.code}>
-                            {role.label}
-                          </option>
-                        ))}
-                      </select>
+                      />
                     </label>
                     <details className={styles.more}>
                       <summary>Catatan perubahan</summary>
@@ -718,14 +835,17 @@ function CreateStaffForm({
             <span>
               Akses awal <small>Opsional</small>
             </span>
-            <select name="roleCode" defaultValue="">
-              <option value="">Tentukan nanti</option>
-              {roles.map((role) => (
-                <option value={role.code} key={role.code}>
-                  {role.label}
-                </option>
-              ))}
-            </select>
+            <KookaSelect
+              defaultValue=""
+              name="roleCode"
+              options={[
+                { value: "", label: "Tentukan nanti" },
+                ...roles.map((role) => ({
+                  value: role.code,
+                  label: role.label,
+                })),
+              ]}
+            />
           </label>
         ) : null}
         <details className={styles.more}>
@@ -772,6 +892,185 @@ function CreateStaffForm({
         </button>
         <button className={styles.primary} disabled={busy} type="submit">
           {busy ? "Membuat akun…" : "Buat akun staf"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function EditStaffForm({
+  busy,
+  error,
+  onCancel,
+  onSubmit,
+  person,
+  self,
+}: {
+  busy: boolean;
+  error: string;
+  onCancel: () => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  person: JsonRecord;
+  self: boolean;
+}) {
+  const name = String(person.name ?? "");
+  const displayName = String(person.displayName ?? "");
+  const status = person.employmentStatus === "ACTIVE" ? "ACTIVE" : "INACTIVE";
+  const statusHintId = useId();
+
+  return (
+    <form className={styles.form} onSubmit={onSubmit}>
+      <fieldset className={styles.fields} disabled={busy}>
+        <label>
+          Nama staf
+          <input
+            autoComplete="off"
+            defaultValue={name}
+            name="name"
+            minLength={2}
+            maxLength={160}
+            required
+          />
+        </label>
+        <label>
+          Email login
+          <input
+            autoComplete="off"
+            defaultValue={String(person.email ?? "")}
+            name="email"
+            maxLength={320}
+            required
+            type="email"
+          />
+        </label>
+        <label>
+          Status
+          <KookaSelect
+            defaultValue={status}
+            disabled={self}
+            name="employmentStatus"
+            options={[
+              { value: "ACTIVE", label: "Aktif" },
+              { value: "INACTIVE", label: "Tidak aktif" },
+            ]}
+          />
+        </label>
+        <p className={styles.hint} id={statusHintId}>
+          {self
+            ? "Akun Anda sendiri tidak bisa dinonaktifkan."
+            : "Staf tidak aktif tidak bisa membuka halaman staf walaupun masih punya akses."}
+        </p>
+        <details className={styles.more}>
+          <summary>Nama tampilan, kode, dan catatan</summary>
+          <div className={styles.fields}>
+            <label>
+              <span>
+                Nama tampilan <small>Opsional</small>
+              </span>
+              <input
+                defaultValue={displayName === name ? "" : displayName}
+                name="displayName"
+                maxLength={160}
+                placeholder="Sama dengan nama staf bila kosong"
+              />
+            </label>
+            <label>
+              Kode staf
+              <input
+                defaultValue={String(person.employeeCode ?? "")}
+                name="employeeCode"
+                maxLength={40}
+                required
+              />
+            </label>
+            <label>
+              <span>
+                Catatan perubahan <small>Opsional</small>
+              </span>
+              <textarea name="reason" maxLength={500} rows={2} />
+            </label>
+          </div>
+        </details>
+      </fieldset>
+      {error ? (
+        <p className={styles.formError} role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div className={styles.formFooter}>
+        <button
+          className={styles.secondary}
+          disabled={busy}
+          onClick={onCancel}
+          type="button"
+        >
+          Batal
+        </button>
+        <button className={styles.primary} disabled={busy} type="submit">
+          {busy ? "Menyimpan…" : "Simpan perubahan"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function ResetPasswordForm({
+  busy,
+  error,
+  onSubmit,
+  self,
+}: {
+  busy: boolean;
+  error: string;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  self: boolean;
+}) {
+  const [showPassword, setShowPassword] = useState(false);
+  const hintId = useId();
+
+  return (
+    <form
+      className={`${styles.form} ${styles.teamPasswordReset}`}
+      onSubmit={onSubmit}
+    >
+      <fieldset className={styles.fields} disabled={busy}>
+        <strong>Reset kata sandi</strong>
+        <div className={`${styles.fields} ${styles.inlineField}`}>
+          <label>
+            Kata sandi baru
+            <input
+              name="password"
+              aria-describedby={hintId}
+              autoComplete="new-password"
+              minLength={12}
+              maxLength={128}
+              required
+              type={showPassword ? "text" : "password"}
+            />
+          </label>
+          <button
+            className={styles.secondary}
+            onClick={() => setShowPassword((current) => !current)}
+            type="button"
+          >
+            {showPassword ? "Sembunyikan" : "Lihat sandi"}
+          </button>
+        </div>
+        <p className={styles.hint} id={hintId}>
+          Minimal 12 karakter.
+          {self
+            ? " Sesi Anda saat ini tetap aktif."
+            : " Staf akan keluar dari semua perangkat dan perlu masuk lagi."}
+        </p>
+      </fieldset>
+      {error ? (
+        <p className={styles.formError} role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div className={styles.formFooter}>
+        <button className={styles.primary} disabled={busy} type="submit">
+          {busy ? "Menyimpan…" : "Reset kata sandi"}
         </button>
       </div>
     </form>

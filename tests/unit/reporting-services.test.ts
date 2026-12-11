@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   getDatabase: vi.fn(),
   requirePermission: vi.fn(),
+  hasPermission: vi.fn(),
   recordAuditEvent: vi.fn(),
   withIdempotency: vi.fn(),
   tx: undefined as unknown,
@@ -12,7 +13,11 @@ vi.mock("../../src/db", () => ({ getDatabase: mocks.getDatabase }));
 vi.mock("../../src/platform/authorization", async (importOriginal) => {
   const original =
     await importOriginal<typeof import("../../src/platform/authorization")>();
-  return { ...original, requirePermission: mocks.requirePermission };
+  return {
+    ...original,
+    hasPermission: mocks.hasPermission,
+    requirePermission: mocks.requirePermission,
+  };
 });
 vi.mock("../../src/platform/audit", () => ({
   recordAuditEvent: mocks.recordAuditEvent,
@@ -78,6 +83,7 @@ describe("Batch 6 reporting and daily operations services", () => {
   beforeEach(() => {
     mocks.getDatabase.mockReset();
     mocks.requirePermission.mockReset().mockResolvedValue(undefined);
+    mocks.hasPermission.mockReset().mockResolvedValue(false);
     mocks.recordAuditEvent.mockReset().mockResolvedValue(undefined);
     mocks.withIdempotency
       .mockReset()
@@ -427,6 +433,29 @@ describe("Batch 6 reporting and daily operations services", () => {
       );
     },
   );
+
+  it("shows full guest names to roles allowed to export personal data", async () => {
+    mocks.hasPermission.mockResolvedValue(true);
+    const tx = queuedDatabase({
+      executes: [
+        [{ bookingCode: "KR-001", guestName: "Budi Santoso", roomLine: 1 }],
+      ],
+      returns: [[{ id: U3 }]],
+    });
+    mocks.tx = tx;
+    const result = await createExcelReportExport({
+      propertyId: U2,
+      session,
+      idempotencyKey: "export-full",
+      reportCode: "BOOKINGS",
+      rangeStart: "2026-08-01",
+      rangeEnd: "2026-08-02",
+    });
+    expect(result.rows.flat()).toContain("Budi Santoso");
+    expect(result.headers).toContain("Nama tamu");
+    expect(result.headers).toContain("Urutan kamar dalam booking");
+    expect(result.subtitle).not.toContain("disamarkan");
+  });
 
   it("guards export date range, row count, and missing metadata record", async () => {
     await expect(

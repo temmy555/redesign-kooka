@@ -151,4 +151,19 @@ export const migrations = Object.freeze([
     path: "database/migrations/after-drizzle/0025_fnb_stock_corrections.sql",
     description: "Record corrections from physical counts of tracked F&B stock",
   }),
+  Object.freeze({
+    id: "0026_dashboard_permission",
+    path: "database/migrations/after-drizzle/0026_dashboard_permission.sql",
+    description: "Separate dashboard.view permission for the Hari ini dashboard",
+  }),
+  Object.freeze({
+    id: "0027_payment_instruction_qris",
+    path: "database/migrations/after-drizzle/0027_payment_instruction_qris.sql",
+    description: "QRIS payment method with an uploaded QR image",
+  }),
+  Object.freeze({
+    id: "0028_payment_method_qris",
+    path: "database/migrations/after-drizzle/0028_payment_method_qris.sql",
+    description: "Record guest payments received through QRIS as their own method",
+  }),
 ]);

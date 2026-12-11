@@ -18,6 +18,9 @@ export interface RoomMonitorRoom {
   stayStatus: string | null;
   bookingCode: string | null;
   guestName: string | null;
+  departureAt?: string | null;
+  otherOccupantGuestName?: string | null;
+  otherOccupantBookingCode?: string | null;
   nextArrivalAt: string | null;
   nextArrivalBookingCode: string | null;
   nextArrivalGuestName: string | null;
@@ -64,6 +67,17 @@ function conditionDescription(condition: RoomFilter) {
   if (condition === "ATTENTION")
     return "Kamar tidak dijual sampai diaktifkan kembali.";
   return "Selesaikan pembersihan agar kamar kembali siap.";
+}
+
+function dayLabel(value: string | null | undefined) {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    day: "numeric",
+    month: "short",
+  }).format(date);
 }
 
 function dateTime(value: string | null) {
@@ -326,7 +340,11 @@ export default function RoomMonitor({
                   </span>
                 </div>
                 <div className={styles.roomBody}>
-                  {!room.guestName && hasUpcomingGuest ? (
+                  {room.guestName ? (
+                    <span className={styles.roomStayLabel}>
+                      Sedang menginap
+                    </span>
+                  ) : hasUpcomingGuest ? (
                     <span className={styles.roomUpcomingLabel}>
                       Tamu berikutnya
                     </span>
@@ -343,10 +361,26 @@ export default function RoomMonitor({
                     {displayedBookingCode
                       ? `Booking ${displayedBookingCode}`
                       : conditionDescription(condition)}
+                    {room.guestName && dayLabel(room.departureAt)
+                      ? ` · checkout ${dayLabel(room.departureAt)}`
+                      : !room.guestName && hasUpcomingGuest
+                        ? ` · datang ${dayLabel(room.nextArrivalAt)}`
+                        : ""}
                   </p>
+                  {room.otherOccupantGuestName ? (
+                    <div className={styles.roomConflict} role="alert">
+                      <span>Dua booking tercatat di kamar ini</span>
+                      <strong>{room.otherOccupantGuestName}</strong>
+                      <small>
+                        Booking {room.otherOccupantBookingCode ?? "—"} juga
+                        sudah check-in. Checkout tamu sebelumnya atau pindahkan
+                        salah satu booking.
+                      </small>
+                    </div>
+                  ) : null}
                   {room.guestName && hasUpcomingGuest ? (
                     <div className={styles.roomNextArrival}>
-                      <span>Tamu berikutnya</span>
+                      <span>Tamu berikutnya · {dayLabel(room.nextArrivalAt)}</span>
                       <strong>{room.nextArrivalGuestName}</strong>
                       <small>
                         Booking {room.nextArrivalBookingCode ?? "—"}

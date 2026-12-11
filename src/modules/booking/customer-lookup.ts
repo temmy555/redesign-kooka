@@ -20,6 +20,7 @@ import { recordAuditEvent } from "../../platform/audit";
 import { decryptSensitiveValue } from "../../platform/encryption";
 import { AppError } from "../../platform/errors";
 import { generateLookupToken, hashOpaque, normalizeEmail } from "./domain";
+import { toPublicPaymentInstruction } from "./payment-instructions";
 
 const LOOKUP_SESSION_MS = 15 * 60 * 1000;
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
@@ -201,6 +202,8 @@ export async function getCustomerBooking(params: {
         accountNumberCiphertext:
           paymentInstructionVersions.accountNumberCiphertext,
         accountNumberLast4: paymentInstructionVersions.accountNumberLast4,
+        method: paymentInstructionVersions.method,
+        qrisNmid: paymentInstructionVersions.qrisNmid,
         instructionId: paymentInstructionVersions.instructionId,
         instructionEn: paymentInstructionVersions.instructionEn,
       })
@@ -225,6 +228,8 @@ export async function getCustomerBooking(params: {
             accountNumberCiphertext:
               paymentInstructionVersions.accountNumberCiphertext,
             accountNumberLast4: paymentInstructionVersions.accountNumberLast4,
+            method: paymentInstructionVersions.method,
+            qrisNmid: paymentInstructionVersions.qrisNmid,
             instructionId: paymentInstructionVersions.instructionId,
             instructionEn: paymentInstructionVersions.instructionEn,
           })
@@ -267,17 +272,13 @@ export async function getCustomerBooking(params: {
       (entry.entryType === "DEBIT" ? 1 : -1) * Number(entry.totalAmountIdr),
     0,
   );
-  const publicInstructions = instructions.map((instruction) => ({
-    paymentInstructionVersionId: instruction.id,
-    bankName: instruction.bankName,
-    accountHolder: instruction.accountHolder,
-    accountNumber: decryptSensitiveValue(instruction.accountNumberCiphertext),
-    accountNumberLast4: instruction.accountNumberLast4,
-    instruction:
-      reservation.language === "en"
-        ? instruction.instructionEn
-        : instruction.instructionId,
-  }));
+  const publicInstructions = instructions.map((instruction) =>
+    toPublicPaymentInstruction(
+      instruction,
+      reservation.language === "en" ? "en" : "id",
+      decryptSensitiveValue,
+    ),
+  );
   const whatsappNumber = (
     process.env.WHATSAPP_CONTACT_NUMBER ?? "6283831455142"
   ).replace(/\D/g, "");

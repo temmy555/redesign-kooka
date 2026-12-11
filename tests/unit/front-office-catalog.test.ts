@@ -135,6 +135,7 @@ describe("Front Office operational catalogue", () => {
     expect(result.paymentInstructions).toEqual([
       {
         paymentInstructionVersionId: "bank-version-1",
+        method: "BANK_TRANSFER",
         bankName: "BCA",
         accountHolder: "KOOKA Residence",
         accountNumberLast4: "9012",

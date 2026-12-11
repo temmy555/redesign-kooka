@@ -164,6 +164,27 @@ describe("stay service", () => {
     ).rejects.toThrow("requires a reason");
   });
 
+  it("refuses check-in into a room another guest still occupies, even with an override", async () => {
+    mocks.select
+      .mockReturnValueOnce(chain([current("DUE_IN")]))
+      .mockReturnValueOnce(
+        chain([{ ...assignment, occupancyStatus: "OCCUPIED" }]),
+      );
+
+    await expect(
+      transitionStay({
+        propertyId: U1,
+        roomStayId: U2,
+        action: "CHECK_IN",
+        reason: "Supervisor approved early arrival",
+        overrideReadiness: true,
+        idempotencyKey: "check-in-occupied",
+        session,
+      }),
+    ).rejects.toThrow("masih ditempati");
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
   it("checks out a settled folio, creates turnover cleaning, and completes reservation", async () => {
     mocks.select
       .mockReturnValueOnce(chain([current("IN_HOUSE")]))

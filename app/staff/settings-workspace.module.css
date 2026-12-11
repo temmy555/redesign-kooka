@@ -109,6 +109,13 @@ button.workspaceTab[aria-current="page"] {
   color: var(--settings-accent);
 }
 
+.workspace a.secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
 .workspace .quiet:hover:not(:disabled) {
   text-decoration: underline;
 }
@@ -936,4 +943,414 @@ fieldset.fields {
 
 .stockHistory li + li {
   border-top: 1px solid var(--settings-line);
+}
+
+/* Stok F&B */
+.stockWorkspaceHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+
+.stockWorkspaceHeader > div {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.stockWorkspaceHeader > button {
+  flex: 0 0 auto;
+}
+
+.stockSearch {
+  display: grid;
+  gap: 5px;
+  color: var(--settings-text);
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.editorPanel > .stockTabs {
+  padding: 10px 14px;
+}
+
+.feedback.stockFeedback {
+  margin: 14px 14px 0;
+}
+
+.workspace > .feedback {
+  margin: 0;
+}
+
+.editorPanel > .stockHistory {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px 14px;
+  border-top: 0;
+}
+
+@media (max-width: 430px) {
+  .editorPanel > .stockTabs,
+  .editorPanel > .stockHistory {
+    padding-inline: 10px;
+  }
+
+  .feedback.stockFeedback {
+    margin: 10px 10px 0;
+  }
+}
+
+.teamPasswordReset {
+  border-top: 1px solid var(--settings-line);
+}
+
+.teamPasswordReset strong {
+  font-size: 0.875rem;
+}
+
+/* Role & akses */
+.accessRole {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--settings-line);
+  border-radius: 8px;
+  background: var(--settings-field);
+  color: var(--settings-muted);
+  font: inherit;
+  font-size: 0.8125rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.accessRole[data-selected="true"] {
+  border-color: var(--settings-accent);
+  background: var(--settings-accent-soft);
+}
+
+.accessRoleTop {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--settings-text);
+  font-size: 0.9375rem;
+}
+
+.accessRoleTop small {
+  color: var(--settings-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.accessHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.accessHeader > div:first-child {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.accessHeader .tabs {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.accessScroll {
+  overflow-x: auto;
+}
+
+.accessMatrix {
+  min-width: 520px;
+  padding: 4px 14px 14px;
+}
+
+.accessColumns,
+.accessRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(3, 76px);
+  gap: 8px;
+  align-items: center;
+}
+
+.accessColumns {
+  padding: 10px 0 6px;
+  color: var(--settings-muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.accessColumns span + span,
+.accessNone {
+  text-align: center;
+}
+
+.accessGroup {
+  margin-top: 8px;
+}
+
+.accessGroupHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 0 6px;
+  border-bottom: 1px solid var(--settings-line);
+}
+
+.accessGroupHead h4 {
+  margin: 0;
+  font-size: 0.9375rem;
+}
+
+.accessGroupHead span {
+  color: var(--settings-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.accessRow {
+  min-height: 54px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--settings-line);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.accessRow small {
+  display: block;
+  margin-top: 2px;
+  color: var(--settings-muted);
+  font-size: 0.75rem;
+}
+
+.accessSensitive {
+  margin-inline-start: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #f7e6de;
+  color: var(--settings-error);
+  font-size: 0.6875rem;
+  font-weight: 700;
+}
+
+.accessCell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.accessCell input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--settings-accent);
+}
+
+.accessNone {
+  color: var(--settings-control-border);
+}
+
+.accessFooter {
+  border-top: 1px solid var(--settings-line);
+}
+
+.accessFooter > .hint,
+.accessFooter > .formError {
+  padding: 14px;
+}
+
+.accessPending + .formError {
+  padding-top: 0;
+}
+
+.accessPending {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+}
+
+.accessPending > strong {
+  font-size: 0.9375rem;
+}
+
+@media (max-width: 430px) {
+  .accessPending {
+    padding: 10px;
+  }
+
+  .accessMatrix {
+    padding-inline: 10px;
+  }
+}
+
+.accessChanges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.accessChanges li {
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: #f7e6de;
+  color: var(--settings-error);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.accessChanges li[data-added="true"] {
+  background: #e3efe5;
+  color: #24552f;
+}
+
+/* Metode pembayaran: transfer bank + QRIS */
+.methodChoice {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.methodChoice > span {
+  color: var(--settings-text);
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.methodChoice > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.methodChoice button {
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid var(--settings-control-border);
+  border-radius: 8px;
+  background: var(--settings-panel);
+  color: var(--settings-text);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.methodChoice button[aria-pressed="true"] {
+  border: 2px solid var(--settings-accent);
+  background: var(--settings-accent-soft);
+  color: #6e3422;
+}
+
+.qrisField {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.qrisField > span {
+  color: var(--settings-text);
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.fields .qrisInput {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  border: 0;
+}
+
+.qrisDrop {
+  display: grid;
+  place-items: center;
+  gap: 4px;
+  min-height: 140px;
+  padding: 16px;
+  border: 2px dashed var(--settings-control-border);
+  border-radius: 10px;
+  background: var(--settings-field);
+  color: var(--settings-text);
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+}
+
+.qrisDrop:hover {
+  border-color: var(--settings-accent);
+}
+
+.qrisPreview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 12px;
+  border: 1px solid var(--settings-line);
+  border-radius: 10px;
+  background: var(--settings-field);
+}
+
+.qrisPreview img {
+  flex: 0 0 auto;
+  width: 132px;
+  height: 132px;
+  object-fit: contain;
+  border: 1px solid var(--settings-line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.qrisPreview > div {
+  display: grid;
+  flex: 1 1 12rem;
+  gap: 6px;
+  min-width: 0;
+  justify-items: start;
+  font-size: 0.8125rem;
+  color: var(--settings-muted);
+}
+
+.qrisPreview p {
+  margin: 0;
+}
+
+.qrisOk {
+  color: #24552f;
+  font-weight: 700;
+}
+
+.qrisWarn {
+  color: var(--settings-error);
+  font-weight: 650;
+}
+
+.recordThumb {
+  flex: 0 0 auto;
+  width: 52px;
+  height: 52px;
+  object-fit: contain;
+  border: 1px solid var(--settings-line);
+  border-radius: 7px;
+  background: #fff;
 }

@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -185,7 +186,7 @@ export function landingRoomMeta(room: LandingRoomType, locale: PublicLocale) {
     : locale === "id"
       ? "tanpa extra bed"
       : "no extra bed";
-  return [guests, room.bedConfiguration, extra].filter(Boolean).join(" · ");
+  return [guests, room.bedConfiguration, extra].filter(Boolean).join(", ");
 }
 
 export function formatMenuPrice(
@@ -209,6 +210,144 @@ export function formatMenuPrice(
     currency,
     maximumFractionDigits: 2,
   }).format(amountIdr * rate)}`;
+}
+
+const MENU_PREVIEW_LIMIT = 6;
+
+type MenuPriceFormatter = (amountIdr: number) => string;
+
+function MenuItemRow({
+  item,
+  locale,
+  price,
+}: {
+  item: PublicMenuData["categories"][number]["items"][number];
+  locale: PublicLocale;
+  price: MenuPriceFormatter;
+}) {
+  return (
+    <div
+      className={`menu-list-item${item.available ? "" : " menu-item-unavailable"}`}
+    >
+      <div className="menu-item-copy">
+        <strong>{item.name}</strong>
+        {item.description ? <small>{item.description}</small> : null}
+        {!item.available ? (
+          <small className="menu-unavailable">
+            {locale === "id" ? "Sedang tidak tersedia" : "Currently unavailable"}
+          </small>
+        ) : null}
+      </div>
+      <i aria-hidden="true" />
+      <span>{price(item.estimatedTotalIdr)}</span>
+    </div>
+  );
+}
+
+export function FullMenuModal({
+  categories,
+  initialCategoryId,
+  locale,
+  onClose,
+  price,
+}: {
+  categories: PublicMenuData["categories"];
+  initialCategoryId: string;
+  locale: PublicLocale;
+  onClose: () => void;
+  price: MenuPriceFormatter;
+}) {
+  const closeButton = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    closeButton.current?.focus();
+    document
+      .getElementById(`full-menu-${initialCategoryId}`)
+      ?.scrollIntoView({ block: "start" });
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [initialCategoryId, onClose]);
+
+  return (
+    <div className="room-modal-shell">
+      <button
+        aria-label={locale === "id" ? "Tutup menu lengkap" : "Close full menu"}
+        className="room-modal-backdrop"
+        onClick={onClose}
+        type="button"
+      />
+      <section
+        aria-labelledby="full-menu-title"
+        aria-modal="true"
+        className="menu-modal"
+        role="dialog"
+      >
+        <button
+          aria-label={locale === "id" ? "Tutup" : "Close"}
+          className="room-modal-close"
+          onClick={onClose}
+          ref={closeButton}
+          type="button"
+        >
+          <span aria-hidden="true">×</span>
+        </button>
+        <header className="menu-modal-header">
+          <p className="eyebrow">
+            {locale === "id" ? "Dari dapur KOOKA" : "From the KOOKA kitchen"}
+          </p>
+          <h2 id="full-menu-title">
+            {locale === "id" ? "Menu lengkap" : "Full menu"}
+          </h2>
+          <nav
+            aria-label={locale === "id" ? "Kategori menu" : "Menu categories"}
+            className="menu-modal-jump"
+          >
+            {categories.map((category) => (
+              <button
+                key={category.id}
+                onClick={() =>
+                  document
+                    .getElementById(`full-menu-${category.id}`)
+                    ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                }
+                type="button"
+              >
+                {category.name}
+              </button>
+            ))}
+          </nav>
+        </header>
+        <div className="menu-modal-body">
+          {categories.map((category) => (
+            <section
+              aria-labelledby={`full-menu-${category.id}-title`}
+              className="menu-modal-category"
+              id={`full-menu-${category.id}`}
+              key={category.id}
+            >
+              <h3 id={`full-menu-${category.id}-title`}>{category.name}</h3>
+              {category.items.map((item) => (
+                <MenuItemRow
+                  item={item}
+                  key={item.id}
+                  locale={locale}
+                  price={price}
+                />
+              ))}
+            </section>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
 }
 
 function BookingSearch({
@@ -310,7 +449,7 @@ export function RoomDetailModal({
         {
           id: `fallback-${room.id}`,
           url: fallbackImage,
-          alt: `${room.name} · KOOKA Residence Surabaya`,
+          alt: `${room.name}, KOOKA Residence Surabaya`,
           caption: null,
           sortOrder: 0,
         },
@@ -498,6 +637,9 @@ export default function LandingPage({
   const [selectedRoom, setSelectedRoom] = useState<LandingRoomType | null>(
     null,
   );
+  const [menuTab, setMenuTab] = useState("");
+  const [fullMenuOpen, setFullMenuOpen] = useState(false);
+  const closeFullMenu = useCallback(() => setFullMenuOpen(false), []);
   const heroVideoRef = useRef<HTMLVideoElement>(null);
   const [heroVideoMuted, setHeroVideoMuted] = useState(true);
   const [heroVideoPlaying, setHeroVideoPlaying] = useState(true);
@@ -563,9 +705,29 @@ export default function LandingPage({
   const cta = byKey.get("cta");
   const publicRooms = data.rooms;
   const menuCategories = useMemo(
-    () => data.menu?.categories ?? [],
+    () =>
+      (data.menu?.categories ?? []).filter((category) => category.items.length),
     [data.menu?.categories],
   );
+  const activeMenuCategory =
+    menuCategories.find((category) => category.id === menuTab) ??
+    menuCategories[0];
+  // Ringkasan di landing: item yang tersedia lebih dulu, maksimal 6 per tab.
+  const menuPreviewItems = [
+    ...(activeMenuCategory?.items.filter((item) => item.available) ?? []),
+    ...(activeMenuCategory?.items.filter((item) => !item.available) ?? []),
+  ].slice(0, MENU_PREVIEW_LIMIT);
+  const menuItemCount = menuCategories.reduce(
+    (total, category) => total + category.items.length,
+    0,
+  );
+  const menuHasMore = menuCategories.some(
+    (category) => category.items.length > MENU_PREVIEW_LIMIT,
+  );
+  const menuPrice = (amountIdr: number) =>
+    formatMenuPrice(amountIdr, currency, data.menu?.displayRates ?? {}, locale) ??
+    formatMenuPrice(amountIdr, "IDR", {}, locale) ??
+    "";
   const heroPhoto = getLandingHeroImage(hero, locale);
   const heroImage = landingPhoto(authenticImage(heroPhoto.src));
   const heroVideo = data.heroVideo?.url ?? "";
@@ -891,7 +1053,7 @@ export default function LandingPage({
                     )}
                     alt={
                       room.media[0]?.alt ??
-                      `${room.name} · KOOKA Residence Surabaya`
+                      `${room.name}, KOOKA Residence Surabaya`
                     }
                     fill
                     sizes="(max-width: 720px) 100vw, (max-width: 1100px) 50vw, 33vw"
@@ -919,7 +1081,7 @@ export default function LandingPage({
                         {room.amenities
                           .slice(0, 3)
                           .map((amenity) => amenity.name)
-                          .join(" · ") ||
+                          .join(", ") ||
                           (room.extraBedAllowed
                             ? locale === "id"
                               ? `Extra bed tersedia hingga ${room.maximumExtraBeds}`
@@ -959,6 +1121,15 @@ export default function LandingPage({
         )}
       </section>
 
+      {fullMenuOpen && menuCategories.length ? (
+        <FullMenuModal
+          categories={menuCategories}
+          initialCategoryId={activeMenuCategory?.id ?? ""}
+          locale={locale}
+          onClose={closeFullMenu}
+          price={menuPrice}
+        />
+      ) : null}
       {selectedRoom ? (
         <RoomDetailModal
           fallbackImage={
@@ -1042,8 +1213,8 @@ export default function LandingPage({
             />
             <p>
               {locale === "id"
-                ? "Makanan & minuman · KOOKA Residence"
-                : "Food & drinks · KOOKA Residence"}
+                ? "Makanan & minuman di KOOKA Residence"
+                : "Food & drinks at KOOKA Residence"}
             </p>
           </div>
           <div className="menu-copy">
@@ -1066,51 +1237,75 @@ export default function LandingPage({
                 ? "Nikmati pilihan makanan dan minuman yang dapat dipesan dengan mudah selama Anda menginap."
                 : "Enjoy a selection of food and drinks, available to order throughout your stay."}
             </p>
-            <div className="menu-list">
-              {menuCategories.map((category) => (
-                <div className="menu-list-category" key={category.id}>
-                  <h3>{category.name}</h3>
-                  {category.items.map((item) => {
-                    const displayed = formatMenuPrice(
-                      item.estimatedTotalIdr,
-                      currency,
-                      data.menu?.displayRates ?? {},
-                      locale,
-                    );
-                    return (
-                      <div
-                        className={`menu-list-item${item.available ? "" : " menu-item-unavailable"}`}
-                        key={item.id}
-                      >
-                        <div className="menu-item-copy">
-                          <strong>{item.name}</strong>
-                          {item.description ? (
-                            <small>{item.description}</small>
-                          ) : null}
-                          {!item.available ? (
-                            <small className="menu-unavailable">
-                              {locale === "id"
-                                ? "Sedang tidak tersedia"
-                                : "Currently unavailable"}
-                            </small>
-                          ) : null}
-                        </div>
-                        <i aria-hidden="true" />
-                        <span>
-                          {displayed ??
-                            formatMenuPrice(
-                              item.estimatedTotalIdr,
-                              "IDR",
-                              {},
-                              locale,
-                            )}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
+            <div
+              aria-label={locale === "id" ? "Kategori menu" : "Menu categories"}
+              className="menu-tabs"
+              role="tablist"
+            >
+              {menuCategories.map((category) => {
+                const selected = category.id === activeMenuCategory?.id;
+                return (
+                  <button
+                    aria-controls="menu-tab-panel"
+                    aria-selected={selected}
+                    id={`menu-tab-${category.id}`}
+                    key={category.id}
+                    onClick={() => setMenuTab(category.id)}
+                    onKeyDown={(event) => {
+                      if (event.key !== "ArrowRight" && event.key !== "ArrowLeft")
+                        return;
+                      event.preventDefault();
+                      const index = menuCategories.indexOf(category);
+                      const next =
+                        menuCategories[
+                          (index +
+                            (event.key === "ArrowRight" ? 1 : -1) +
+                            menuCategories.length) %
+                            menuCategories.length
+                        ];
+                      if (!next) return;
+                      setMenuTab(next.id);
+                      document.getElementById(`menu-tab-${next.id}`)?.focus();
+                    }}
+                    role="tab"
+                    tabIndex={selected ? 0 : -1}
+                    type="button"
+                  >
+                    {category.name}
+                    <span>{category.items.length}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div
+              aria-labelledby={
+                activeMenuCategory ? `menu-tab-${activeMenuCategory.id}` : undefined
+              }
+              className="menu-list"
+              id="menu-tab-panel"
+              role="tabpanel"
+            >
+              {menuPreviewItems.map((item) => (
+                <MenuItemRow
+                  item={item}
+                  key={item.id}
+                  locale={locale}
+                  price={menuPrice}
+                />
               ))}
             </div>
+            {menuHasMore ? (
+              <button
+                className="menu-more"
+                onClick={() => setFullMenuOpen(true)}
+                type="button"
+              >
+                {locale === "id"
+                  ? `Lihat menu lengkap (${menuItemCount} item)`
+                  : `See full menu (${menuItemCount} items)`}
+                <span aria-hidden="true">→</span>
+              </button>
+            ) : null}
             <p className="menu-currency-note">
               {currency === "IDR"
                 ? locale === "id"
@@ -1286,7 +1481,7 @@ export default function LandingPage({
           <span>{publicAddress(data.property.address)}</span>
         </div>
         <p className="footer-bottom">
-          © 2026 KOOKA Residence · Urban Tropical Retreat in Surabaya.
+          © 2026 KOOKA Residence. Urban Tropical Retreat in Surabaya.
         </p>
       </footer>
 

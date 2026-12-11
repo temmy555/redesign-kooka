@@ -1,4 +1,4 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, ne } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
@@ -11,7 +11,11 @@ import {
 } from "../../../../../src/db/schema";
 import { AppError, toErrorResponse } from "../../../../../src/platform/errors";
 import { recordAuditEvent } from "../../../../../src/platform/audit";
-import { getStaffProvisioningAuth } from "../../../../../src/platform/auth";
+import {
+  getAuth,
+  getStaffProvisioningAuth,
+} from "../../../../../src/platform/auth";
+import { recordSecurityEvent } from "../../../../../src/platform/security-events";
 import { getActivePropertyId } from "../../../../../src/platform/property";
 import {
   AuthorizationError,
@@ -24,7 +28,7 @@ export const runtime = "nodejs";
 
 const roleCodeSchema = z.string().trim().min(2).max(64).optional();
 
-const bodySchema = z.object({
+const createSchema = z.object({
   action: z.literal("CREATE_STAFF"),
   name: z.string().trim().min(2).max(160),
   email: z.email().max(320),
@@ -34,6 +38,204 @@ const bodySchema = z.object({
   roleCode: roleCodeSchema,
   reason: z.string().trim().min(3).max(500).default("Provisioning user"),
 });
+
+const updateSchema = z.object({
+  action: z.literal("UPDATE_STAFF"),
+  targetUserId: z.uuid(),
+  name: z.string().trim().min(2).max(160),
+  email: z.email().max(320),
+  displayName: z.string().trim().max(160).optional(),
+  employeeCode: z.string().trim().min(1).max(40),
+  employmentStatus: z.enum(["ACTIVE", "INACTIVE"]),
+  reason: z.string().trim().min(3).max(500).default("Perubahan data staf"),
+});
+
+const resetPasswordSchema = z.object({
+  action: z.literal("RESET_STAFF_PASSWORD"),
+  targetUserId: z.uuid(),
+  password: z.string().min(12).max(128),
+  reason: z.string().trim().min(3).max(500).default("Reset kata sandi staf"),
+});
+
+const bodySchema = z.discriminatedUnion("action", [
+  createSchema,
+  updateSchema,
+  resetPasswordSchema,
+]);
+
+async function findStaffInProperty(targetUserId: string, propertyId: string) {
+  const [staff] = await getDatabase()
+    .select({ userId: employeeProfiles.userId })
+    .from(employeeProfiles)
+    .where(
+      and(
+        eq(employeeProfiles.userId, targetUserId),
+        eq(employeeProfiles.propertyId, propertyId),
+      ),
+    )
+    .limit(1);
+  if (!staff) throw new AppError("VALIDATION_ERROR", "Staf tidak ditemukan.");
+  return staff;
+}
+
+async function resetStaffPassword(params: {
+  body: z.infer<typeof resetPasswordSchema>;
+  propertyId: string;
+  actorUserId: string;
+}) {
+  const { body, propertyId, actorUserId } = params;
+  await findStaffInProperty(body.targetUserId, propertyId);
+  const context = await getAuth().$context;
+  const hash = await context.password.hash(body.password);
+  await context.internalAdapter.updatePassword(body.targetUserId, hash);
+  const self = body.targetUserId === actorUserId;
+  // Staf lain dikeluarkan dari semua perangkat agar sandi lama tidak bisa
+  // dipakai lewat sesi yang masih terbuka. Sesi Owner sendiri dipertahankan.
+  if (!self) await context.internalAdapter.deleteUserSessions(body.targetUserId);
+  await recordAuditEvent({
+    propertyId,
+    actorUserId,
+    actorType: "user",
+    action: "identity.staff.password.reset",
+    targetType: "user",
+    targetId: body.targetUserId,
+    before: {},
+    after: { sessionsRevoked: !self },
+    reason: body.reason,
+    result: "SUCCESS",
+  });
+  await recordSecurityEvent({
+    actorUserId,
+    category: "AUTH_PASSWORD_RESET_BY_ADMIN",
+    result: "SUCCESS",
+    targetType: "user",
+    targetId: body.targetUserId,
+  });
+  return { userId: body.targetUserId, sessionsRevoked: !self };
+}
+
+async function updateStaff(params: {
+  body: z.infer<typeof updateSchema>;
+  propertyId: string;
+  actorUserId: string;
+}) {
+  const { body, propertyId, actorUserId } = params;
+  if (body.targetUserId === actorUserId && body.employmentStatus !== "ACTIVE")
+    throw new AppError(
+      "VALIDATION_ERROR",
+      "Akun Anda sendiri tidak bisa dinonaktifkan.",
+    );
+  return getDatabase().transaction(async (tx) => {
+    const [current] = await tx
+      .select({
+        profileId: employeeProfiles.id,
+        name: users.name,
+        email: users.email,
+        displayName: employeeProfiles.displayName,
+        employeeCode: employeeProfiles.employeeCode,
+        employmentStatus: employeeProfiles.employmentStatus,
+      })
+      .from(employeeProfiles)
+      .innerJoin(users, eq(users.id, employeeProfiles.userId))
+      .where(
+        and(
+          eq(employeeProfiles.userId, body.targetUserId),
+          eq(employeeProfiles.propertyId, propertyId),
+        ),
+      )
+      .limit(1)
+      .for("update");
+    if (!current)
+      throw new AppError("VALIDATION_ERROR", "Staf tidak ditemukan.");
+
+    const [codeTaken] = await tx
+      .select({ id: employeeProfiles.id })
+      .from(employeeProfiles)
+      .where(
+        and(
+          eq(employeeProfiles.propertyId, propertyId),
+          eq(employeeProfiles.employeeCode, body.employeeCode),
+          ne(employeeProfiles.id, current.profileId),
+        ),
+      )
+      .limit(1);
+    if (codeTaken)
+      throw new AppError(
+        "CONFLICT",
+        `Kode staf ${body.employeeCode} sudah dipakai staf lain.`,
+      );
+
+    const emailNormalized = normalizeEmail(body.email);
+    const [emailTaken] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(
+        and(
+          eq(users.emailNormalized, emailNormalized),
+          ne(users.id, body.targetUserId),
+        ),
+      )
+      .limit(1);
+    if (emailTaken)
+      throw new AppError(
+        "CONFLICT",
+        "Email ini sudah dipakai akun lain.",
+      );
+
+    const now = new Date();
+    const displayName = body.displayName?.trim() || body.name;
+    await tx
+      .update(users)
+      .set({
+        name: body.name,
+        // Better Auth mencari akun lewat email huruf kecil.
+        email: emailNormalized,
+        emailNormalized,
+        updatedAt: now,
+        updatedByUserId: actorUserId,
+      })
+      .where(eq(users.id, body.targetUserId));
+    await tx
+      .update(employeeProfiles)
+      .set({
+        displayName,
+        employeeCode: body.employeeCode,
+        employmentStatus: body.employmentStatus,
+        updatedAt: now,
+        updatedByUserId: actorUserId,
+      })
+      .where(eq(employeeProfiles.id, current.profileId));
+
+    await recordAuditEvent(
+      {
+        propertyId,
+        actorUserId,
+        actorType: "user",
+        action: "identity.staff.update",
+        targetType: "user",
+        targetId: body.targetUserId,
+        before: {
+          name: current.name,
+          email: current.email,
+          displayName: current.displayName,
+          employeeCode: current.employeeCode,
+          employmentStatus: current.employmentStatus,
+        },
+        after: {
+          name: body.name,
+          email: emailNormalized,
+          displayName,
+          employeeCode: body.employeeCode,
+          employmentStatus: body.employmentStatus,
+        },
+        reason: body.reason,
+        result: "SUCCESS",
+      },
+      tx,
+    );
+    return { userId: body.targetUserId };
+  });
+}
 
 function normalizeEmail(value: string) {
   return value.trim().toLowerCase();
@@ -79,7 +281,24 @@ export async function POST(request: Request) {
     const propertyId = await getActivePropertyId();
     await requirePermission(session, propertyId, "identity.employee.manage");
 
-    const body = bodySchema.parse(await request.json());
+    const parsed = bodySchema.parse(await request.json());
+    if (parsed.action === "UPDATE_STAFF") {
+      const result = await updateStaff({
+        body: parsed,
+        propertyId,
+        actorUserId: session.user.id,
+      });
+      return NextResponse.json({ status: "updated", ...result });
+    }
+    if (parsed.action === "RESET_STAFF_PASSWORD") {
+      const result = await resetStaffPassword({
+        body: parsed,
+        propertyId,
+        actorUserId: session.user.id,
+      });
+      return NextResponse.json({ status: "password_reset", ...result });
+    }
+    const body = parsed;
     const emailNormalized = normalizeEmail(body.email);
 
     const db = getDatabase();

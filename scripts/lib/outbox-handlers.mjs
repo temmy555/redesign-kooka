@@ -221,7 +221,18 @@ export async function buildFinancialDocumentPdf(row, logoBytes) {
   };
 
   drawPageHeader(true);
-  for (const entry of snapshot.entries ?? []) {
+  const isBill = ["INVOICE", "PROFORMA"].includes(row.document_type);
+  const isSettlementEntry = (entry) =>
+    ["PAYMENT", "PAYMENT_REVERSAL", "REFUND"].includes(entry.category);
+  // Invoice = bukti tagihan: baris pembayaran tidak dicetak sebagai rincian,
+  // pembayaran cukup tampil di ringkasan dan cap LUNAS.
+  const lineEntries = (snapshot.entries ?? []).filter(
+    (entry) => !isBill || !isSettlementEntry(entry),
+  );
+  const paymentEntries = (snapshot.entries ?? []).filter(
+    (entry) => entry.category === "PAYMENT",
+  );
+  for (const entry of lineEntries) {
     ensureSpace(38);
     const sign = entry.entryType === "CREDIT" ? -1 : 1;
     page.drawText(safePdfText(entry.description).slice(0, 38), {
@@ -288,9 +299,54 @@ export async function buildFinancialDocumentPdf(row, logoBytes) {
             ["TAX", snapshot.taxIdr],
             ["DISCOUNT", snapshot.discountIdr],
             ["TOTAL CHARGES", chargeTotalIdr],
-            ...(paymentsIdr > 0 ? [["PAYMENTS", -paymentsIdr]] : []),
+            ...(paymentsIdr > 0
+              ? [[isBill ? "AMOUNT PAID" : "PAYMENTS", -paymentsIdr]]
+              : []),
             ...(refundsIdr > 0 ? [["REFUNDS", refundsIdr]] : []),
           ];
+  const paidInFull =
+    row.document_type === "INVOICE" &&
+    paymentsIdr > 0 &&
+    Math.abs(balanceIdr) < 0.5;
+  if (paidInFull) {
+    const stampTop = y + 8;
+    const references = paymentEntries.slice(0, 3);
+    const stampHeight = 44 + references.length * 11;
+    page.drawRectangle({
+      x: 24,
+      y: stampTop - stampHeight,
+      width: 176,
+      height: stampHeight,
+      borderColor: green,
+      borderWidth: 1.4,
+      color: soft,
+    });
+    page.drawText("PAID · LUNAS", {
+      x: 34,
+      y: stampTop - 20,
+      size: 13,
+      font: bold,
+      color: green,
+    });
+    const paidOn = references.at(-1)?.date;
+    page.drawText(
+      safePdfText(
+        paidOn ? `Paid in full on ${paidOn}` : "Paid in full",
+      ).slice(0, 40),
+      { x: 34, y: stampTop - 33, size: 6.8, font: regular, color: olive },
+    );
+    let referenceY = stampTop - 45;
+    for (const payment of references) {
+      page.drawText(
+        `${safePdfText(payment.description).replace(/^Payment\s+/u, "")} · ${idr(Number(payment.totalAmountIdr))}`.slice(
+          0,
+          44,
+        ),
+        { x: 34, y: referenceY, size: 6.4, font: regular, color: muted },
+      );
+      referenceY -= 11;
+    }
+  }
   for (const [label, amount] of totals) {
     page.drawText(label, {
       x: 224,
@@ -338,29 +394,40 @@ export async function buildFinancialDocumentPdf(row, logoBytes) {
     color: white,
   });
   y -= 36;
-  page.drawText(INVOICE_IDENTITY.bank, {
-    x: 24,
-    y,
-    size: 8.5,
-    font: bold,
-    color: olive,
-  });
-  y -= 13;
-  page.drawText(`A/N : ${INVOICE_IDENTITY.accountName}`, {
-    x: 24,
-    y,
-    size: 8,
-    font: regular,
-    color: olive,
-  });
-  y -= 13;
-  page.drawText(`A/C : ${INVOICE_IDENTITY.accountNumber}`, {
-    x: 24,
-    y,
-    size: 8,
-    font: regular,
-    color: olive,
-  });
+  if (paidInFull) {
+    page.drawText("This invoice has been paid in full. No further payment is required.", {
+      x: 24,
+      y,
+      size: 7.6,
+      font: bold,
+      color: green,
+    });
+    y += 3;
+  } else {
+    page.drawText(INVOICE_IDENTITY.bank, {
+      x: 24,
+      y,
+      size: 8.5,
+      font: bold,
+      color: olive,
+    });
+    y -= 13;
+    page.drawText(`A/N : ${INVOICE_IDENTITY.accountName}`, {
+      x: 24,
+      y,
+      size: 8,
+      font: regular,
+      color: olive,
+    });
+    y -= 13;
+    page.drawText(`A/C : ${INVOICE_IDENTITY.accountNumber}`, {
+      x: 24,
+      y,
+      size: 8,
+      font: regular,
+      color: olive,
+    });
+  }
   y -= 23;
   page.drawText("Questions concerning this invoice:", {
     x: 24,
