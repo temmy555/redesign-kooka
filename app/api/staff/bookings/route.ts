@@ -3,6 +3,8 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { createBookingQuote } from "../../../../src/modules/booking/quote-service";
+import { createPlatformBooking } from "../../../../src/modules/booking/platform-booking";
+import { bookingPlatforms } from "../../../../src/modules/booking/platform-channels";
 import {
   cancelReservation,
   createReservation,
@@ -31,6 +33,7 @@ const quoteSchema = z.object({
   ratePlanCode: z.string().trim().min(1).max(64),
   language: z.enum(["id", "en"]),
   displayCurrency: z.enum(["IDR", "USD", "AUD"]),
+  voucherCode: z.string().trim().min(1).max(24).regex(/^[a-z0-9-]+$/i).optional(),
   rooms: z
     .array(
       z.object({
@@ -50,7 +53,11 @@ const reservationSchema = z.object({
   quoteId: z.string().uuid(),
   booker: z.object({
     name: z.string().trim().min(2).max(160),
-    email: z.string().email().max(320),
+    email: z
+      .string()
+      .trim()
+      .pipe(z.union([z.email().max(320), z.literal("")]))
+      .optional(),
     phone: z.string().trim().max(40).nullable().optional(),
   }),
   internalNotes: z.string().trim().max(2_000).nullable().optional(),
@@ -69,10 +76,26 @@ const cancelSchema = z.object({
   reservationId: z.string().uuid(),
   reason: z.string().trim().min(3).max(500),
 });
+const platformSchema = z.object({
+  action: z.literal("RESERVE_PLATFORM"),
+  platform: z.enum(bookingPlatforms),
+  guestName: z.string().trim().min(2).max(160),
+  roomTypeId: z.string().uuid(),
+  checkInDate: z.iso.date(),
+  checkoutDate: z.iso.date(),
+  reference: z.string().trim().max(100).optional(),
+  dealTotalIdr: z
+    .number()
+    .int()
+    .nonnegative()
+    .max(999_999_999_999_999)
+    .optional(),
+});
 const schema = z.discriminatedUnion("action", [
   quoteSchema,
   reservationSchema,
   cancelSchema,
+  platformSchema,
 ]);
 
 interface BookingDeskRow extends Record<string, unknown> {
@@ -113,6 +136,25 @@ export async function GET(request?: Request) {
     const status = (url.searchParams.get("status") ?? "ALL")
       .trim()
       .slice(0, 40);
+    const displayStatus = (url.searchParams.get("displayStatus") ?? "ALL")
+      .trim()
+      .slice(0, 40);
+    const displayStatusFilter =
+      displayStatus === "ALL"
+        ? sql``
+        : sql`and (case
+            when r.status not in ('CANCELLED', 'EXPIRED', 'COMPLETED')
+              and exists (
+                select 1
+                from reservation_rooms status_room
+                join room_stays status_stay
+                  on status_stay.reservation_room_id = status_room.id
+                where status_room.reservation_id = r.id
+                  and status_stay.status in ('IN_HOUSE', 'DUE_OUT')
+              )
+            then 'CHECKED_IN'
+            else r.status::text
+          end) = ${displayStatus}`;
     const arrivalDate =
       url.searchParams.get("arrival") === "today"
         ? toJakartaDateString()
@@ -146,8 +188,10 @@ export async function GET(request?: Request) {
             )))
           and (${search} = '' or r.booking_code ilike ${`%${search}%`}
             or r.booker_name ilike ${`%${search}%`}
-            or r.booker_email ilike ${`%${search}%`})
+            or r.booker_email ilike ${`%${search}%`}
+            or r.platform_reference ilike ${`%${search}%`})
           and (${status} = 'ALL' or r.status = ${status})
+          ${displayStatusFilter}
           ${arrivalFilter}
       `),
       database.execute<BookingDeskRow>(sql`
@@ -169,14 +213,18 @@ export async function GET(request?: Request) {
             )))
           and (${search} = '' or r.booking_code ilike ${`%${search}%`}
             or r.booker_name ilike ${`%${search}%`}
-            or r.booker_email ilike ${`%${search}%`})
+            or r.booker_email ilike ${`%${search}%`}
+            or r.platform_reference ilike ${`%${search}%`})
           and (${status} = 'ALL' or r.status = ${status})
+          ${displayStatusFilter}
           ${arrivalFilter}
         order by r.created_at desc, r.id desc
         limit ${pagination.pageSize} offset ${pagination.offset}
       )
       select r.id, r.booking_code as "bookingCode", r.booker_name as "bookerName",
         r.booker_email as "bookerEmail", r.source, r.status,
+        r.booking_platform as "bookingPlatform", r.platform_reference as "platformReference",
+        r.platform_deal_total_idr::text as "platformDealTotalIdr",
         r.payment_mode as "paymentMode", r.required_payment_idr::text as "requiredPaymentIdr",
         r.payment_deadline_at as "paymentDeadlineAt", f.id as "folioId",
         coalesce(folio_balance.balance_idr, 0)::text as "folioBalanceIdr",
@@ -300,6 +348,25 @@ export async function POST(request: Request) {
       );
     }
     const body = schema.parse(await request.json());
+    if (body.action === "RESERVE_PLATFORM") {
+      return NextResponse.json(
+        await createPlatformBooking({
+          propertyId,
+          input: {
+            platform: body.platform,
+            guestName: body.guestName,
+            roomTypeId: body.roomTypeId,
+            checkInDate: body.checkInDate,
+            checkoutDate: body.checkoutDate,
+            reference: body.reference,
+            dealTotalIdr: body.dealTotalIdr,
+          },
+          idempotencyKey,
+          session,
+        }),
+        { status: 201 },
+      );
+    }
     if (body.action === "QUOTE") {
       return NextResponse.json(
         await createBookingQuote({
@@ -311,6 +378,7 @@ export async function POST(request: Request) {
             language: body.language,
             displayCurrency: body.displayCurrency,
             rooms: body.rooms,
+            ...(body.voucherCode ? { voucherCode: body.voucherCode } : {}),
           },
           idempotencyKey,
           source: "ADMIN_MANUAL",

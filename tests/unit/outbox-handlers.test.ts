@@ -152,33 +152,71 @@ describe("outbox delivery hardening", () => {
     expect(sendMail).toHaveBeenCalledTimes(1);
   });
 
-  it("suppresses legacy customer email types left in the queue", async () => {
-    const pool = {
-      query: vi
-        .fn()
-        .mockResolvedValueOnce({ rows: [{ status: "QUEUED" }] })
-        .mockResolvedValueOnce({ rows: [], rowCount: 1 }),
-    };
-    const result = await createOutboxHandlers(environment, pool)[
-      "notification.email"
-    ]({
-      id: "legacy-reminder",
-      topic: "notification.email",
-      payload: {
-        messageId: "message-reminder",
-        to: "guest@example.test",
-        subject: "Payment deadline reminder",
-        text: "Legacy reminder",
-      },
-    });
+  it.each([undefined, "PAYMENT_RECORDED"])(
+    "suppresses a retired email type (%s)",
+    async (customerEmailType) => {
+      const pool = {
+        query: vi
+          .fn()
+          .mockResolvedValueOnce({ rows: [{ status: "QUEUED" }] })
+          .mockResolvedValueOnce({ rows: [], rowCount: 1 }),
+      };
+      const result = await createOutboxHandlers(environment, pool)[
+        "notification.email"
+      ]({
+        id: "legacy-reminder",
+        topic: "notification.email",
+        payload: {
+          messageId: "message-reminder",
+          to: "guest@example.test",
+          subject: "Payment deadline reminder",
+          text: "Legacy reminder",
+          customerEmailType,
+        },
+      });
 
-    expect(result).toEqual({ skipped: "customer-email-policy" });
-    expect(sendMail).not.toHaveBeenCalled();
-    expect(pool.query).toHaveBeenLastCalledWith(
-      expect.stringContaining("Suppressed by customer email policy"),
-      ["message-reminder"],
-    );
-  });
+      expect(result).toEqual({ skipped: "customer-email-policy" });
+      expect(sendMail).not.toHaveBeenCalled();
+      expect(pool.query).toHaveBeenLastCalledWith(
+        expect.stringContaining("status = 'CANCELLED'"),
+        ["message-reminder", "Suppressed by customer email policy"],
+      );
+    },
+  );
+
+  it.each([true, false])(
+    "checks booking state before sending payment instructions (current: %s)",
+    async (relevant) => {
+      const pool = {
+        query: vi
+          .fn()
+          .mockResolvedValueOnce({
+            rows: [{ status: "QUEUED", booking_email_relevant: relevant }],
+          })
+          .mockResolvedValueOnce({ rowCount: 1, rows: [] }),
+      };
+      const result = await createOutboxHandlers(environment, pool)[
+        "notification.email"
+      ]({
+        id: "event-booking-created",
+        topic: "notification.email",
+        payload: {
+          messageId: "message-booking-created",
+          to: "guest@example.test",
+          subject: "Booking received",
+          text: "View booking to pay",
+          customerEmailType: "BOOKING_CREATED",
+        },
+      });
+      if (relevant) {
+        expect(sendMail).toHaveBeenCalledOnce();
+        expect(result).toHaveProperty("messageId");
+      } else {
+        expect(sendMail).not.toHaveBeenCalled();
+        expect(result).toEqual({ skipped: "booking-state-changed" });
+      }
+    },
+  );
 
   it("renders room and combined documents with the same A5 invoice format", async () => {
     const bytes = await buildFinancialDocumentPdf(

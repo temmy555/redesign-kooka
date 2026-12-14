@@ -10,6 +10,7 @@ import {
   ratePlans,
   ratePlanVersions,
   rateRules,
+  reservations,
   roomTypes,
   roomTypeVersions,
 } from "../../db/schema";
@@ -28,6 +29,7 @@ export interface InventoryAvailability {
   physicalCapacity: number;
   claimed: number;
   available: number;
+  onlineAvailable?: number;
   salesClosed: boolean;
 }
 
@@ -124,7 +126,7 @@ export async function readInventoryAvailability(
   propertyId: string,
   roomTypeIds: string[],
   stayDates: string[],
-  options?: { lock?: boolean; now?: Date },
+  options?: { lock?: boolean; now?: Date; limitOnline?: boolean },
 ): Promise<InventoryAvailability[]> {
   if (roomTypeIds.length === 0 || stayDates.length === 0) return [];
   const now = options?.now ?? new Date();
@@ -152,6 +154,14 @@ export async function readInventoryAvailability(
         .select({
           inventoryDayId: inventoryClaims.inventoryDayId,
           quantity: inventoryClaims.quantity,
+          online: options?.limitOnline
+            ? sql<boolean>`exists (
+                select 1 from ${reservations}
+                where ${reservations.id} = ${inventoryClaims.sourceId}
+                  and ${inventoryClaims.sourceType} = 'RESERVATION'
+                  and ${reservations.source} = 'ONLINE'
+              )`
+            : sql<boolean>`false`,
         })
         .from(inventoryClaims)
         .where(
@@ -166,18 +176,24 @@ export async function readInventoryAvailability(
         )
     : [];
   const claimed = new Map<string, number>();
+  const claimedOnline = new Set<string>();
   for (const row of claimRows) {
     claimed.set(
       row.inventoryDayId,
       (claimed.get(row.inventoryDayId) ?? 0) + row.quantity,
     );
+    if (row.online) claimedOnline.add(row.inventoryDayId);
   }
   return days.map((day) => {
     const used = claimed.get(day.inventoryDayId) ?? 0;
+    const available = Math.max(0, day.physicalCapacity - used);
     return {
       ...day,
       claimed: used,
-      available: Math.max(0, day.physicalCapacity - used),
+      available,
+      ...(options?.limitOnline && {
+        onlineAvailable: Math.min(available, claimedOnline.has(day.inventoryDayId) ? 0 : 1),
+      }),
     };
   });
 }
@@ -201,6 +217,12 @@ export function assertInventoryAvailable(
           { roomTypeId, stayDate },
         );
       }
+      if (row.onlineAvailable !== undefined && row.onlineAvailable < quantity) {
+        throw new AppError(
+          "ONLINE_ROOM_LIMIT",
+          "Tanyakan ketersediaan kamar untuk tanggal ini.",
+        );
+      }
     }
   }
 }
@@ -208,6 +230,7 @@ export function assertInventoryAvailable(
 export async function searchAvailability(
   propertyId: string,
   input: SearchRequest,
+  limitOnline = false,
 ) {
   const stayDates = validateSearchRequest(input);
   const db = getDatabase();
@@ -256,6 +279,7 @@ export async function searchAvailability(
     propertyId,
     types.map((roomType) => roomType.id),
     stayDates,
+    { now, limitOnline },
   );
   const rateRows = await db
     .select({
@@ -383,19 +407,20 @@ export async function searchAvailability(
     roomTypes: types.map((roomType) => {
       const nightly = inventory.filter((row) => row.roomTypeId === roomType.id);
       const offer = offerFor(roomType.id) ?? null;
-      const availableRooms = nightly.length
-        ? Math.min(...nightly.map((row) => row.available))
+      const hasOpenNights =
+        nightly.length === stayDates.length &&
+        nightly.every((row) => !row.salesClosed);
+      const availableRooms = nightly.length && (!limitOnline || hasOpenNights)
+        ? Math.min(...nightly.map((row) => row.onlineAvailable ?? row.available))
         : 0;
       return {
         ...roomType,
         offer,
         availableRooms,
-        available:
-          Boolean(offer) &&
-          nightly.length === stayDates.length &&
-          nightly.every(
-            (row) => !row.salesClosed && row.available >= input.rooms,
-          ),
+        available: Boolean(offer) && hasOpenNights && availableRooms >= input.rooms,
+        contactForAvailability:
+          limitOnline && Boolean(offer) && hasOpenNights && availableRooms === 0 &&
+          nightly.every((row) => row.available > 0),
       };
     }),
   };

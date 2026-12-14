@@ -127,7 +127,7 @@ export default function StockWorkspace({
               <input
                 className={styles.search}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="Nama, kode, atau kategori"
+                placeholder="Nama atau kategori"
                 type="search"
                 value={query}
               />
@@ -139,7 +139,7 @@ export default function StockWorkspace({
                 <li className={styles.record} data-selected={pane?.id === item.id} key={item.id}>
                   <div className={styles.recordCopy}>
                     <strong>{item.name}</strong>
-                    <p>{item.category} · {item.code}</p>
+                    <p>{item.category}</p>
                     <span className={styles.status} data-stock-empty={item.quantity === 0}>
                       {formatStock(item.quantity, item.unit)}{item.quantity === 0 ? " · Stok habis" : ""}
                     </span>

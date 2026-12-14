@@ -118,6 +118,68 @@ function assertReason(reason: string): string {
   return value;
 }
 
+export async function setOnlineBookingEnabled(params: {
+  session: StaffSession;
+  propertyId: string;
+  enabled: boolean;
+}) {
+  return setOnlineBookingOption(params, "onlineBookingEnabled");
+}
+
+export async function setOnlineBookingLimit(params: {
+  session: StaffSession;
+  propertyId: string;
+  enabled: boolean;
+}) {
+  return setOnlineBookingOption(params, "onlineBookingLimitToOne");
+}
+
+async function setOnlineBookingOption(
+  params: { session: StaffSession; propertyId: string; enabled: boolean },
+  option: "onlineBookingEnabled" | "onlineBookingLimitToOne",
+) {
+  await requirePermission(
+    params.session,
+    params.propertyId,
+    "configuration.manage",
+  );
+  return getDatabase().transaction(async (tx) => {
+    const [current] = await tx
+      .select({ enabled: properties[option] })
+      .from(properties)
+      .where(eq(properties.id, params.propertyId))
+      .for("update");
+    if (!current) throw new AppError("NOT_FOUND", "Property not found");
+    if (current.enabled === params.enabled) return current;
+    await tx
+      .update(properties)
+      .set({
+        [option]: params.enabled,
+        updatedAt: new Date(),
+        updatedByUserId: params.session.user.id,
+      })
+      .where(eq(properties.id, params.propertyId));
+    const result = { enabled: params.enabled };
+    await recordAuditEvent(
+      {
+        propertyId: params.propertyId,
+        actorUserId: params.session.user.id,
+        actorType: "user",
+        action: option === "onlineBookingEnabled"
+          ? "configuration.online_booking.update"
+          : "configuration.online_booking_limit.update",
+        targetType: "property",
+        targetId: params.propertyId,
+        before: current,
+        after: result,
+        result: "SUCCESS",
+      },
+      tx,
+    );
+    return result;
+  });
+}
+
 export async function getPropertyConfigurationOverview(params: {
   session: StaffSession;
   propertyId: string;
@@ -141,6 +203,8 @@ export async function getPropertyConfigurationOverview(params: {
       defaultLocale: properties.defaultLocale,
       baseCurrency: properties.baseCurrency,
       status: properties.status,
+      onlineBookingEnabled: properties.onlineBookingEnabled,
+      onlineBookingLimitToOne: properties.onlineBookingLimitToOne,
     })
     .from(properties)
     .where(eq(properties.id, params.propertyId))

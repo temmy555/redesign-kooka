@@ -7,6 +7,7 @@ import { paymentInstructionVersions } from "../../db/schema";
 import { requirePermission } from "../../platform/authorization";
 import { AppError } from "../../platform/errors";
 import {
+  detectPngOrJpegMimeType,
   noopMalwareScanner,
   purgeStoredFile,
   readPublicStoredFile,
@@ -15,7 +16,6 @@ import {
 } from "../../platform/file-storage";
 import type { StaffSession } from "./contracts";
 
-const QRIS_MIME_TYPES = new Set(["image/png", "image/jpeg"]);
 const QRIS_MAX_BYTES = 5 * 1024 * 1024;
 
 /**
@@ -28,7 +28,6 @@ export async function uploadPaymentQrisImage(params: {
   session: StaffSession;
   propertyId: string;
   originalName?: string | null;
-  mimeType: string;
   bytes: Buffer;
 }) {
   await requirePermission(
@@ -36,15 +35,16 @@ export async function uploadPaymentQrisImage(params: {
     params.propertyId,
     "commercial.manage",
   );
-  if (!QRIS_MIME_TYPES.has(params.mimeType)) {
-    throw new AppError("VALIDATION_ERROR", "Gunakan gambar PNG atau JPG.");
-  }
   if (params.bytes.byteLength > QRIS_MAX_BYTES) {
     throw new AppError("VALIDATION_ERROR", "Ukuran gambar QRIS maksimal 5 MB.");
   }
+  const mimeType = detectPngOrJpegMimeType(params.bytes);
+  if (!mimeType) {
+    throw new AppError("VALIDATION_ERROR", "Gunakan gambar PNG atau JPG.");
+  }
   const file = await saveStoredFile({
     propertyId: params.propertyId,
-    mimeType: params.mimeType,
+    mimeType,
     bytes: params.bytes,
     originalName: params.originalName ?? null,
     classification: "PUBLIC_CONTENT",

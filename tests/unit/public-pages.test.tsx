@@ -1,10 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import LandingPage, {
   formatMenuPrice,
   landingRecords,
-  landingRoomMeta,
   landingStrings,
   landingValue,
   RoomDetailModal,
@@ -40,6 +39,13 @@ import {
 } from "../../src/modules/content/landing-photos";
 
 const U1 = "11111111-1111-4111-a111-111111111111";
+const bookingEnabled = vi.hoisted(() => vi.fn().mockResolvedValue(true));
+vi.mock("../../src/platform/property", () => ({
+  getActivePropertyId: async () => U1,
+}));
+vi.mock("../../src/modules/booking/online-booking", () => ({
+  isOnlineBookingEnabled: bookingEnabled,
+}));
 const search: SearchInput = {
   checkInDate: "2026-08-10",
   checkoutDate: "2026-08-12",
@@ -72,45 +78,6 @@ describe("Batch 4 public pages", () => {
     expect(landingStrings(section, "strings")).toEqual(["one", "two"]);
     expect(landingStrings(section, "title")).toEqual([]);
     expect(landingStrings(undefined, "strings")).toEqual([]);
-  });
-
-  it("formats every guest and extra-bed room summary variant", () => {
-    const room = {
-      id: U1,
-      code: "DELUXE",
-      name: "Deluxe",
-      bedConfiguration: "Queen bed",
-      maximumAdults: 2,
-      maximumChildren: 1,
-      maximumTotalGuests: 3,
-      extraBedAllowed: true,
-      maximumExtraBeds: 1,
-      amenities: [],
-      media: [],
-    };
-    expect(landingRoomMeta(room, "id")).toBe(
-      "maks. 3 tamu · Queen bed · extra bed hingga 1",
-    );
-    expect(landingRoomMeta(room, "en")).toBe(
-      "max. 3 guests · Queen bed · up to 1 extra bed",
-    );
-    expect(
-      landingRoomMeta(
-        {
-          ...room,
-          bedConfiguration: null,
-          extraBedAllowed: false,
-          maximumExtraBeds: 0,
-        },
-        "id",
-      ),
-    ).toBe("maks. 3 tamu · tanpa extra bed");
-    expect(
-      landingRoomMeta(
-        { ...room, extraBedAllowed: false, maximumExtraBeds: 0 },
-        "en",
-      ),
-    ).toContain("no extra bed");
   });
 
   it("formats official IDR and optional menu display estimates", () => {
@@ -189,9 +156,21 @@ describe("Batch 4 public pages", () => {
     expect(id).toContain("Hunian tenang");
     expect(id).toContain("Bagaimana cara melakukan pembayaran?");
     expect(id).toContain("Buka petunjuk arah");
+    expect(id).toContain("Suasana Kooka");
+    expect(id).toContain("Sudut tenang di tengah kota");
+    expect(id).toContain('class="whatsapp-dock"');
+    expect(id).toContain("Acara Privat &amp; Permintaan khusus");
+    expect(id).toContain("Tanya Lewat WhatsApp");
+    expect(id).toContain(encodeURIComponent("Jumlah tamu: …"));
+    expect(id).toContain(encodeURIComponent("soal ketersediaan kamar"));
     expect(en).toContain("A calm, <em>comfortable stay");
     expect(en).toContain("How do I make a payment?");
     expect(en).toContain("Get directions");
+    expect(en).toContain("The KOOKA feeling");
+    expect(en).toContain("Private events &amp; special requests");
+    expect(id).not.toContain("private-event-section");
+    expect(en).toContain(encodeURIComponent("Number of guests: …"));
+    expect(en).toContain(encodeURIComponent("ask about room availability"));
     expect(id).not.toContain("room-only");
     expect(id).toContain('href="/booking/lookup?locale=id"');
     expect(id).toContain("Lihat booking");
@@ -235,6 +214,43 @@ describe("Batch 4 public pages", () => {
       expect(html).toContain(encodeURIComponent(photo));
     expect(html).toContain("Surabaya");
     expect(html).toContain("Check availability");
+  });
+
+  it("keeps the full menu reachable when a short preview includes descriptions", () => {
+    const data = approvedBaselineLanding("id");
+    data.menu = {
+      locale: "id",
+      officialCurrency: "IDR",
+      displayRates: {},
+      generatedAt: "2026-12-14T00:00:00.000Z",
+      categories: [
+        {
+          id: U1,
+          code: "MINUMAN",
+          name: "Minuman",
+          sortOrder: 0,
+          items: [
+            {
+              id: U1,
+              code: "KOPI",
+              versionId: U1,
+              versionNumber: 1,
+              name: "Kopi",
+              description: "Disajikan hangat untuk menemani waktu istirahat.",
+              available: true,
+              priceIdr: 15000,
+              estimatedTotalIdr: 15000,
+              taxIncluded: false,
+              serviceChargeIncluded: false,
+            },
+          ],
+        },
+      ],
+    };
+
+    const html = renderToStaticMarkup(<LandingPage initialData={data} />);
+    expect(html).toContain('class="menu-preview-description"');
+    expect(html).toContain("Lihat menu lengkap (1 item)");
   });
 
   it("replaces the old default hero URL in published content", () => {
@@ -327,12 +343,24 @@ describe("Batch 4 public pages", () => {
         ],
       },
     ];
+    data.rooms.push({
+      ...data.rooms[0],
+      id: "22222222-2222-4222-a222-222222222222",
+      code: "MEZZANINE",
+      name: "Mezzanine",
+      description:
+        "Ruang personal yang tenang untuk beristirahat nyaman selama berada di Surabaya.",
+    });
     const html = renderToStaticMarkup(<LandingPage initialData={data} />);
     expect(html).toContain("Deluxe Garden");
-    expect(html).toContain("maks. 3 tamu");
-    expect(html).toContain("extra bed hingga 1");
+    expect(html).toContain("Kamar yang menghadap taman.");
+    expect(html).toContain("Kamar bertingkat yang ringkas");
+    expect(html).not.toContain('class="room-meta"');
+    expect(html).toContain("Hingga 3 tamu");
     expect(html).toContain("Wi-Fi");
     expect(html).toContain("Lihat detail");
+    expect(html).toContain('aria-label="Lihat detail Deluxe Garden"');
+    expect(html).not.toContain('class="room-arrow"');
     expect(html).not.toContain('class="image-index"');
 
     const detail = renderToStaticMarkup(
@@ -353,6 +381,7 @@ describe("Batch 4 public pages", () => {
     expect(detail).toContain("Detail kamar");
     expect(detail).toContain("Maks. 3 tamu");
     expect(detail).toContain("Queen bed");
+    expect(detail).toContain("Tersedia hingga 1");
     expect(detail).toContain("Dilarang merokok");
     expect(detail).toContain("Cek ketersediaan");
   });
@@ -403,6 +432,16 @@ describe("Batch 4 public pages", () => {
       }),
     });
     expect(renderToStaticMarkup(aud)).toContain("AUD");
+  });
+
+  it("keeps the booking layout and search visible during a pause", async () => {
+    bookingEnabled.mockResolvedValueOnce(false);
+    const page = await BookingPage({ searchParams: Promise.resolve({ locale: "en" }) });
+    const html = renderToStaticMarkup(page);
+    expect(html).toContain("Online booking is temporarily paused");
+    expect(html).toContain("Choose your room.");
+    expect(html).not.toContain("You can still browse our rooms.");
+    expect(html).toContain("Update results");
   });
 
   it("renders customer booking lookup without an account login", async () => {
@@ -486,6 +525,20 @@ describe("Batch 4 public pages", () => {
         error=""
       />,
     );
+    const paused = renderToStaticMarkup(
+      <BookingResultContent
+        search={{ ...search, locale: "en" }}
+        result={{ ...result, bookingPaused: true }}
+        loading={false}
+        error=""
+        selectedRoomCounts={{ [U1]: 1 }}
+      />,
+    );
+    expect(paused).toContain("Deluxe");
+    expect(paused).toMatch(/<button aria-haspopup="dialog" aria-label="View photos of Deluxe"[^>]*>/);
+    expect(paused).toMatch(/<button[^>]*disabled=""[^>]*>Continue<\/button>/);
+    expect(paused).toMatch(/aria-label="Remove Deluxe" disabled=""/);
+    expect(paused).toMatch(/aria-label="Add Deluxe" disabled=""/);
     const empty = renderToStaticMarkup(
       <BookingResultContent
         search={search}
@@ -509,6 +562,20 @@ describe("Batch 4 public pages", () => {
     );
     expect(empty).toContain("Search failed");
     expect(empty).toContain("Belum ada tipe kamar aktif");
+
+    const room = { ...result.roomTypes[0]!, availableRooms: 0, contactForAvailability: true };
+    const limited = renderToStaticMarkup(
+      <BookingResultContent
+        search={search}
+        result={{ ...result, roomTypes: [room] }}
+        loading={false}
+        error=""
+      />,
+    );
+    expect(limited).toContain("Tanyakan ketersediaan kamar untuk tanggal ini.");
+    expect(limited).toContain("Tanya lewat WhatsApp");
+    expect(limited).toContain(encodeURIComponent("ketersediaan Deluxe"));
+    expect(id).not.toContain("Tanya lewat WhatsApp");
   });
 
   it("allows a multi-room search to combine different room types", () => {

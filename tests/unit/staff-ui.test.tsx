@@ -154,6 +154,11 @@ describe("Step 22A staff UI", () => {
   it("only renders navigation allowed by named permissions", () => {
     expect(
       allowedNavigation(["fnb.order.manage"]).map((item) => item.href),
+    ).toEqual(["/staff/fnb"]);
+    expect(
+      allowedNavigation(["dashboard.view", "fnb.order.manage"]).map(
+        (item) => item.href,
+      ),
     ).toEqual(["/staff", "/staff/fnb"]);
     expect(
       allowedNavigation(["stay.manage", "housekeeping.task.manage"]).map(
@@ -244,6 +249,7 @@ describe("Step 22A staff UI", () => {
     expect(human("DUE_IN")).toBe("due in");
     expect(bookingStatusLabel("ON_HOLD")).toBe("Menunggu pembayaran");
     expect(bookingStatusLabel("EXPIRED")).toBe("Kedaluwarsa");
+    expect(bookingStatusLabel("COMPLETED")).toBe("Selesai Checkout");
   });
 
   it("removes a checked-out room line from the active multi-room desk", () => {
@@ -260,10 +266,10 @@ describe("Step 22A staff UI", () => {
       rooms: [
         {
           roomTypeId: "",
-          adults: 1,
-          children: 0,
+          adults: "1",
+          children: "0",
           infants: 0,
-          extraBedQuantity: 0,
+          extraBedQuantity: "0",
         },
       ],
       bookerName: "",
@@ -543,7 +549,7 @@ describe("Step 22A staff UI", () => {
     expect(html).not.toContain("Kamar kosong");
   });
 
-  it("classifies cleaning, serviceability, and fallback room conditions", () => {
+  it("keeps vacant in-service rooms ready without a cleaning workflow", () => {
     const variants: RoomBoardData = {
       ...roomBoard,
       sharedDisplay: true,
@@ -578,8 +584,9 @@ describe("Step 22A staff UI", () => {
     expect(html).toContain("Nama tamu dimasking");
     expect(html).toContain("Jadwal tidak valid");
     expect(html).toContain("Tidak ada kedatangan terjadwal");
-    expect(filterRooms(variants.rooms, "CLEANING")).toHaveLength(1);
-    expect(filterRooms(variants.rooms, "ATTENTION")).toHaveLength(2);
+    expect(html).not.toContain("Perlu dibersihkan");
+    expect(filterRooms(variants.rooms, "READY")).toHaveLength(2);
+    expect(filterRooms(variants.rooms, "ATTENTION")).toHaveLength(1);
   });
 
   it("renders an empty room-board state", () => {

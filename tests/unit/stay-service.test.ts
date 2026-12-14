@@ -1,3 +1,4 @@
+import { QueryBuilder } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 function chain(rows: unknown[] = []) {
@@ -47,7 +48,14 @@ import {
   recordCheckinCapture,
   transitionStay,
 } from "../../src/modules/operations/stay-service";
-import { folios, reservations } from "../../src/db/schema";
+import {
+  cleaningTasks,
+  folios,
+  inventoryClaimEvents,
+  inventoryClaims,
+  reservations,
+  roomUnitStates,
+} from "../../src/db/schema";
 
 const U1 = "11111111-1111-4111-a111-111111111111";
 const U2 = "22222222-2222-4222-a222-222222222222";
@@ -92,6 +100,8 @@ describe("stay service", () => {
     );
     mocks.update.mockReturnValue(chain());
     mocks.insert.mockReturnValue(chain());
+    const queryBuilder = new QueryBuilder();
+    mocks.select.mockImplementation((fields) => queryBuilder.select(fields));
     mocks.execute.mockResolvedValue({ rows: [{ count: "0" }] });
   });
 
@@ -185,7 +195,33 @@ describe("stay service", () => {
     expect(mocks.update).not.toHaveBeenCalled();
   });
 
-  it("checks out a settled folio, creates turnover cleaning, and completes reservation", async () => {
+  it("blocks check-in while a voucher booking awaits confirmation", async () => {
+    mocks.select
+      .mockReturnValueOnce(chain([{
+        ...current("DUE_IN"),
+        hasVoucher: true,
+        reservationStatus: "ON_HOLD",
+      }]))
+      .mockReturnValueOnce(chain([assignment]));
+
+    await expect(transitionStay({
+      propertyId: U1,
+      roomStayId: U2,
+      action: "CHECK_IN",
+      reason: "Guest arrived at front office",
+      idempotencyKey: "held-voucher-check-in",
+      session,
+    })).rejects.toThrow("Konfirmasi booking voucher");
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it("checks out a settled folio, makes the room ready, and returns unsold nights to inventory", async () => {
+    const setRoomState = vi.fn(() => chain());
+    mocks.update.mockImplementation((table) => {
+      if (table === roomUnitStates) return { ...chain(), set: setRoomState };
+      if (table === inventoryClaims) return chain([{ id: U1 }]);
+      return chain();
+    });
     mocks.select
       .mockReturnValueOnce(chain([current("IN_HOUSE")]))
       .mockReturnValueOnce(chain([assignment]))
@@ -207,7 +243,11 @@ describe("stay service", () => {
     });
 
     expect(result.status).toBe("CHECKED_OUT");
-    expect(mocks.insert).toHaveBeenCalled();
+    expect(setRoomState).toHaveBeenCalledWith(
+      expect.objectContaining({ occupancyStatus: "VACANT", housekeepingStatus: "INSPECTED" }),
+    );
+    expect(mocks.insert).not.toHaveBeenCalledWith(cleaningTasks);
+    expect(mocks.insert).toHaveBeenCalledWith(inventoryClaimEvents);
     expect(mocks.execute).toHaveBeenCalledTimes(2);
   });
 
@@ -411,7 +451,7 @@ describe("stay service", () => {
     mocks.select
       .mockReturnValueOnce(chain([current("DUE_IN")]))
       .mockReturnValueOnce(
-        chain([{ ...assignment, housekeepingStatus: "DIRTY" }]),
+        chain([{ ...assignment, serviceabilityStatus: "OUT_OF_ORDER" }]),
       );
     await expect(
       transitionStay({
@@ -422,7 +462,7 @@ describe("stay service", () => {
         idempotencyKey: "checkin-not-ready",
         session,
       }),
-    ).rejects.toThrow("in service and inspected");
+    ).rejects.toThrow("in service before check-in");
   });
 
   it("releases an unassigned no-show without room-night updates", async () => {

@@ -1,3 +1,5 @@
+import { redirect } from "next/navigation";
+
 import { getActivePermissionCodes } from "../../../src/platform/authorization";
 import { getActivePropertyId } from "../../../src/platform/property";
 import { requireCurrentSession } from "../../../src/platform/session";
@@ -20,25 +22,21 @@ export default async function StaffHomePage() {
     const data = await getOperationalDashboard({ propertyId, session });
     return <DashboardView initialData={data as unknown as DashboardData} />;
   }
+  if (permissions.has("fnb.order.manage")) redirect("/staff/fnb");
+
   const workspace = permissions.has("housekeeping.task.manage")
     ? {
         href: "/staff/housekeeping",
         title: "Housekeeping",
         body: "Lihat cleaning task dan kebutuhan maintenance hari ini.",
       }
-    : permissions.has("fnb.order.manage")
+    : permissions.has("room.board.view")
       ? {
-          href: "/staff/fnb",
-          title: "F&B",
-          body: "Lihat pesanan kertas dan status penyajian.",
+          href: "/staff/rooms",
+          title: "Pantauan kamar",
+          body: "Lihat status kamar yang aman untuk shared display.",
         }
-      : permissions.has("room.board.view")
-        ? {
-            href: "/staff/rooms",
-            title: "Pantauan kamar",
-            body: "Lihat status kamar yang aman untuk shared display.",
-          }
-        : null;
+      : null;
   return (
     <section className={styles.accessState}>
       <span className={styles.pageEyebrow}>Ruang kerja Anda</span>

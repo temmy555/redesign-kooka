@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   retireCommercialVersion: vi.fn(),
   resolveNightlyRate: vi.fn(),
   getPropertyConfigurationOverview: vi.fn(),
+  setOnlineBookingLimit: vi.fn(),
   updatePropertyProfile: vi.fn(),
   previewPropertySettingChange: vi.fn(),
   createPropertySettingDraft: vi.fn(),
@@ -66,6 +67,7 @@ vi.mock("../../src/modules/configuration/commercial-master", () => ({
 }));
 vi.mock("../../src/modules/configuration/property-settings", () => ({
   getPropertyConfigurationOverview: mocks.getPropertyConfigurationOverview,
+  setOnlineBookingLimit: mocks.setOnlineBookingLimit,
   updatePropertyProfile: mocks.updatePropertyProfile,
   previewPropertySettingChange: mocks.previewPropertySettingChange,
   createPropertySettingDraft: mocks.createPropertySettingDraft,
@@ -338,6 +340,11 @@ describe("configuration admin routes", () => {
         reason: "Verified property profile",
       },
       "updatePropertyProfile",
+    ],
+    [
+      "SET_ONLINE_BOOKING_LIMIT",
+      { action: "SET_ONLINE_BOOKING_LIMIT", enabled: true },
+      "setOnlineBookingLimit",
     ],
     [
       "PREVIEW_SETTING",

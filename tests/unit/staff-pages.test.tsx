@@ -186,7 +186,6 @@ describe("Step 22A staff server pages", () => {
 
   it.each([
     ["housekeeping.task.manage", "Housekeeping"],
-    ["fnb.order.manage", "F&amp;B"],
     ["room.board.view", "Pantauan kamar"],
     ["none", "Akses belum diberikan"],
   ])("routes a restricted role home for %s", async (permission, text) => {
@@ -195,6 +194,15 @@ describe("Step 22A staff server pages", () => {
     );
     const html = renderToStaticMarkup(await StaffHomePage());
     expect(html).toContain(text);
+  });
+
+  it("opens F&B directly for a cashier without a dashboard", async () => {
+    mocks.getActivePermissionCodes.mockResolvedValue(
+      new Set(["fnb.order.manage"]),
+    );
+    await StaffHomePage();
+    expect(mocks.redirect).toHaveBeenCalledWith("/staff/fnb");
+    expect(mocks.getOperationalDashboard).not.toHaveBeenCalled();
   });
 
   it("renders room monitor for full and shared viewers, and denies others", async () => {

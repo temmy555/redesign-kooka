@@ -133,7 +133,7 @@
   display: grid;
   grid-template-columns:
     minmax(0, 1.18fr) minmax(0, 1.13fr) minmax(0, 1fr)
-    minmax(0, 1fr) 108px;
+    minmax(0, 1fr) minmax(138px, auto);
   align-items: center;
   gap: 8px 12px;
   padding-inline: 14px;
@@ -185,7 +185,9 @@
 }
 
 .record .rowAction {
-  justify-self: end;
+  justify-self: stretch;
+  display: grid;
+  gap: 4px;
 }
 
 .payment strong[data-outstanding="true"] {
@@ -210,6 +212,11 @@
 .badge[data-status="CONFIRMED"] {
   background: #e9efe5;
   color: #365337;
+}
+
+.badge[data-status="CHECKED_IN"] {
+  background: var(--settings-accent-soft);
+  color: var(--settings-accent);
 }
 
 .badge[data-status="COMPLETED"] {
@@ -462,6 +469,13 @@
   .status {
     justify-self: end;
   }
+
+  .record .rowAction {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+  }
 }
 
 @container (max-width: 430px) {
@@ -473,4 +487,25 @@
   .workspaceTabs button {
     text-align: left;
   }
+}
+
+.voucherField {
+  display: grid;
+  gap: 7px;
+}
+
+.voucherField > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.voucherField input {
+  min-width: 0;
+}
+
+.voucherPrice {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 12px;
 }

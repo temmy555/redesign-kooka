@@ -11,6 +11,7 @@ function chainable(rows: unknown[]) {
   const chain = {
     from: () => chain,
     innerJoin: () => chain,
+    leftJoin: () => chain,
     where: () => chain,
     limit: () => chain,
     then: (resolve: (value: unknown[]) => void) => resolve(rows),
@@ -49,6 +50,28 @@ describe("getActivePermissionCodes", () => {
 
     expect([...codes].sort()).toEqual(["booking.manage", "stay.manage"]);
   });
+
+  it.each(["OWNER", "FRONT_OFFICE"])(
+    "only exposes attendance permissions with an active Owner role (%s)",
+    async (roleCode) => {
+      select
+        .mockImplementationOnce(() => chainable([{ status: "ACTIVE" }]))
+        .mockImplementationOnce(() => chainable([]))
+        .mockImplementationOnce(() =>
+          chainable([
+            { roleCode, code: "booking.manage" },
+            { roleCode: "FNB", code: "attendance.self.view" },
+            { roleCode: "FRONT_OFFICE", code: "attendance.report.view" },
+          ]),
+        );
+
+      const codes = await getActivePermissionCodes(USER_ID, PROPERTY_ID);
+
+      expect(codes.has("booking.manage")).toBe(true);
+      expect(codes.has("attendance.self.view")).toBe(roleCode === "OWNER");
+      expect(codes.has("attendance.report.view")).toBe(roleCode === "OWNER");
+    },
+  );
 
   it("denies everything for a suspended user account without even checking roles", async () => {
     select.mockImplementationOnce(() => chainable([{ status: "SUSPENDED" }]));

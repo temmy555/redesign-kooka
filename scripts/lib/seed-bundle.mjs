@@ -58,6 +58,11 @@ export const SEED_TABLES = [
 export const SEED_FILTERS = {
   // Only password logins; OAuth tokens and sessions never travel.
   auth_accounts: "provider_id = 'credential'",
+  // An archived photo whose file was already removed has nothing to carry.
+  media_assets:
+    "file_id IN (SELECT id FROM stored_files WHERE purged_at IS NULL AND scan_status = 'CLEAN')",
+  media_usages: `media_asset_id IN (SELECT id FROM media_assets WHERE file_id IN
+    (SELECT id FROM stored_files WHERE purged_at IS NULL AND scan_status = 'CLEAN'))`,
 };
 
 /**

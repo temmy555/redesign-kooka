@@ -66,11 +66,11 @@ export async function getActivePermissionCodes(
   if (employee && employee.employmentStatus !== "ACTIVE") return new Set();
 
   const rows = await db
-    .select({ code: permissions.code })
+    .select({ code: permissions.code, roleCode: roles.code })
     .from(userRoles)
     .innerJoin(roles, eq(roles.id, userRoles.roleId))
-    .innerJoin(rolePermissions, eq(rolePermissions.roleId, roles.id))
-    .innerJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
+    .leftJoin(rolePermissions, eq(rolePermissions.roleId, roles.id))
+    .leftJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
     .where(
       and(
         eq(userRoles.userId, userId),
@@ -81,7 +81,13 @@ export async function getActivePermissionCodes(
       ),
     );
 
-  return new Set(rows.map((row) => row.code));
+  // Temporary attendance restriction. Keep saved role grants for reactivation.
+  const isOwner = rows.some((row) => row.roleCode === "OWNER");
+  const codes = new Set<string>();
+  for (const { code } of rows) {
+    if (code && (isOwner || !code.startsWith("attendance."))) codes.add(code);
+  }
+  return codes;
 }
 
 export async function hasPermission(

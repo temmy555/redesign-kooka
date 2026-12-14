@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { check, pgTable, text, uniqueIndex, varchar } from "drizzle-orm/pg-core";
+import { boolean, check, pgTable, text, uniqueIndex, varchar } from "drizzle-orm/pg-core";
 
 import { currency, id, locale, status, trackedColumns } from "./common";
 
@@ -13,6 +13,8 @@ export const properties = pgTable(
     timezone: varchar("timezone", { length: 64 }).notNull().default("Asia/Jakarta"),
     defaultLocale: locale("default_locale").notNull().default("id"),
     baseCurrency: currency("base_currency").notNull().default("IDR"),
+    onlineBookingEnabled: boolean("online_booking_enabled").notNull().default(true),
+    onlineBookingLimitToOne: boolean("online_booking_limit_to_one").notNull().default(false),
     status: status().notNull().default("ACTIVE"),
     ...trackedColumns,
   },

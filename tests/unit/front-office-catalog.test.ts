@@ -1,3 +1,4 @@
+import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 function selection(rows: unknown[]) {
@@ -132,6 +133,14 @@ describe("Front Office operational catalogue", () => {
       },
     ]);
     expect(result.ratePlans).toHaveLength(1);
+    const ratePlanSelection = mocks.select.mock.results[2].value;
+    const ratePlanFilter = new PgDialect().sqlToQuery(
+      ratePlanSelection.where.mock.calls[0][0],
+    );
+    expect(ratePlanFilter.sql).toMatch(/"effective_from" <= \$\d+/u);
+    expect(ratePlanFilter.sql).toMatch(
+      /"effective_to" is null or "rate_plan_versions"\."effective_to" > \$\d+/u,
+    );
     expect(result.paymentInstructions).toEqual([
       {
         paymentInstructionVersionId: "bank-version-1",

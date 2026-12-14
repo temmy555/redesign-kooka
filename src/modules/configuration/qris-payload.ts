@@ -25,6 +25,20 @@ function readTlv(payload: string): Map<string, string> {
   return fields;
 }
 
+function hasValidChecksum(payload: string): boolean {
+  const checksum = /6304([0-9a-f]{4})$/iu.exec(payload);
+  if (!checksum) return false;
+
+  let crc = 0xffff;
+  for (const byte of new TextEncoder().encode(payload.slice(0, -4))) {
+    crc ^= byte << 8;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = ((crc << 1) ^ (crc & 0x8000 ? 0x1021 : 0)) & 0xffff;
+    }
+  }
+  return crc === Number.parseInt(checksum[1], 16);
+}
+
 export function parseQrisPayload(raw: string): QrisPayloadSummary {
   const payload = raw.trim();
   const fields = readTlv(payload);
@@ -35,9 +49,18 @@ export function parseQrisPayload(raw: string): QrisPayloadSummary {
     if (!template) continue;
     const inner = readTlv(template);
     const domain = inner.get("00") ?? "";
-    if (/ID\.CO\.QRIS/iu.test(domain)) {
+    const merchantId = inner.get("02");
+    // Panin uses its own identifier in the QRIS merchant account template.
+    const isPaninQris =
+      tag === 51 &&
+      domain.toUpperCase() === "COM.PANINMERCHANT.WWW" &&
+      /^ID\d{13}$/u.test(merchantId ?? "") &&
+      fields.get("53") === "360" &&
+      fields.get("58") === "ID" &&
+      hasValidChecksum(payload);
+    if (/ID\.CO\.QRIS/iu.test(domain) || isPaninQris) {
       qrisDomain = true;
-      if (tag === 51 && inner.get("02")) nmid = inner.get("02") ?? null;
+      if (tag === 51 && merchantId) nmid = merchantId;
     }
   }
   return {

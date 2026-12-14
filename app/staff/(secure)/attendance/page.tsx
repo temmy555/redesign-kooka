@@ -18,16 +18,13 @@ export default async function AttendancePage() {
     return (
       <section className={styles.accessState}>
         <h1>Akses dibatasi</h1>
-        <p>Akun Anda tidak memiliki permission absensi.</p>
+        <p>Absensi sementara hanya tersedia untuk Owner.</p>
       </section>
     );
 
   return (
     <AttendanceWorkspace
-      canViewReport={
-        permissions.has("attendance.report.view") ||
-        permissions.has("report.view")
-      }
+      canViewReport={permissions.has("attendance.report.view")}
       employeeName={session.user.name}
     />
   );

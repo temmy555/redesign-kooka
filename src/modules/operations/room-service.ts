@@ -14,6 +14,7 @@ import {
 } from "drizzle-orm";
 
 import {
+  bookingVoucherRedemptions,
   cleaningTasks,
   folioEntries,
   folios,
@@ -208,6 +209,7 @@ export async function getRoomBoard(params: {
 
 async function ensureStay(
   tx: IdempotencyTransaction,
+  propertyId: string,
   reservationRoomId: string,
   actorUserId: string,
 ) {
@@ -218,17 +220,28 @@ async function ensureStay(
       checkoutDate: reservationRooms.checkoutDate,
       reservationId: reservationRooms.reservationId,
       status: reservations.status,
+      hasVoucher: sql<boolean>`exists (
+        select 1 from ${bookingVoucherRedemptions}
+         where ${bookingVoucherRedemptions.reservationId} = ${reservations.id}
+      )`,
     })
     .from(reservationRooms)
     .innerJoin(
       reservations,
       eq(reservations.id, reservationRooms.reservationId),
     )
-    .where(eq(reservationRooms.id, reservationRoomId))
+    .where(and(
+      eq(reservationRooms.id, reservationRoomId),
+      eq(reservationRooms.lineStatus, "ACTIVE"),
+      eq(reservations.propertyId, propertyId),
+    ))
     .limit(1)
     .for("update");
   if (!line || !["CONFIRMED", "ON_HOLD"].includes(line.status)) {
     throw new AppError("CONFLICT", "Reservation room is not assignable");
+  }
+  if (line.hasVoucher && line.status === "ON_HOLD") {
+    throw new AppError("CONFLICT", "Konfirmasi pembayaran booking voucher sebelum mengalokasikan kamar.");
   }
   const [existing] = await tx
     .select()
@@ -270,6 +283,7 @@ export async function assignRoom(params: {
     async (tx) => {
       const { stay, line } = await ensureStay(
         tx,
+        params.propertyId,
         params.reservationRoomId,
         params.session.user.id,
       );
@@ -284,6 +298,7 @@ export async function assignRoom(params: {
           and(
             eq(roomUnits.id, params.roomUnitId),
             eq(roomUnits.propertyId, params.propertyId),
+            eq(roomUnits.status, "ACTIVE"),
           ),
         )
         .limit(1)

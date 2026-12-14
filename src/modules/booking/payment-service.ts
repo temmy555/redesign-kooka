@@ -10,7 +10,6 @@ import {
   folios,
   inventoryClaimEvents,
   inventoryClaims,
-  notificationMessages,
   paymentProofs,
   payments,
   paymentStatusEvents,
@@ -29,64 +28,15 @@ import { withIdempotency } from "../../platform/idempotency";
 import type { IdempotencyTransaction } from "../../platform/idempotency";
 import { enqueueOutboxEvent } from "../../platform/outbox";
 import type { StaffSessionLike } from "./contracts";
-import { buildBookingStatusEmail } from "./customer-email";
+import { buildBookingConfirmationEmail } from "./customer-email";
+import { queueBookingEmail } from "./queue-booking-email";
 import { stableRequestHash } from "./domain";
 
 function paymentCode(now = new Date()) {
   return `PAY-${now.toISOString().slice(2, 10).replaceAll("-", "")}-${randomUUID().slice(0, 8).toUpperCase()}`;
 }
 
-async function queuePaymentEmail(
-  tx: IdempotencyTransaction,
-  input: {
-    propertyId: string;
-    reservationId: string;
-    recipient: string;
-    subject: string;
-    body: string;
-    html: string;
-    emailType: "PAYMENT_RECORDED" | "BOOKING_CONFIRMED";
-    key: string;
-  },
-) {
-  const [message] = await tx
-    .insert(notificationMessages)
-    .values({
-      propertyId: input.propertyId,
-      reservationId: input.reservationId,
-      channel: "EMAIL",
-      recipient: input.recipient,
-      status: "QUEUED",
-      renderedSubject: input.subject,
-      renderedBody: input.body,
-      scheduledAt: new Date(),
-      idempotencyKey: input.key,
-    })
-    .onConflictDoNothing({ target: notificationMessages.idempotencyKey })
-    .returning({ id: notificationMessages.id });
-  // Confirmation is intentionally reservation-scoped. If a payment is voided
-  // and verified again later, the business transaction must still succeed
-  // without sending the same customer confirmation twice.
-  if (!message) return;
-  await enqueueOutboxEvent(
-    {
-      topic: "notification.email",
-      aggregateType: "notification_message",
-      aggregateId: message.id,
-      payload: {
-        messageId: message.id,
-        to: input.recipient,
-        subject: input.subject,
-        text: input.body,
-        html: input.html,
-        customerEmailType: input.emailType,
-      },
-    },
-    tx,
-  );
-}
-
-export async function recordPaymentForReview(params: {
+type RecordPaymentParams = {
   propertyId: string;
   session: StaffSessionLike;
   reservationId: string;
@@ -104,7 +54,17 @@ export async function recordPaymentForReview(params: {
   proofFileId?: string | null;
   notes?: string | null;
   idempotencyKey: string;
-}) {
+};
+
+export async function recordPaymentForReview(params: RecordPaymentParams) {
+  return recordPayment(params, false);
+}
+
+export async function recordAndVerifyPayment(params: RecordPaymentParams) {
+  return recordPayment(params, true);
+}
+
+async function recordPayment(params: RecordPaymentParams, verify: boolean) {
   await requirePermission(params.session, params.propertyId, "payment.manage");
   if (!Number.isInteger(params.amountIdr) || params.amountIdr <= 0) {
     throw new AppError(
@@ -114,7 +74,9 @@ export async function recordPaymentForReview(params: {
   }
   return withIdempotency(
     {
-      scope: "booking.payment.record",
+      scope: verify
+        ? "booking.payment.record_and_verify"
+        : "booking.payment.record",
       key: params.idempotencyKey,
       requestHash: stableRequestHash({
         reservationId: params.reservationId,
@@ -147,7 +109,6 @@ export async function recordPaymentForReview(params: {
       }
       if (
         reservation.status === "ON_HOLD" &&
-        reservation.source === "ONLINE" &&
         reservation.paymentDeadlineAt &&
         params.receivedAt > reservation.paymentDeadlineAt
       ) {
@@ -187,10 +148,7 @@ export async function recordPaymentForReview(params: {
             ),
           )
           .limit(1);
-        if (
-          !destination ||
-          (destination.method === "QRIS") !== isQris
-        ) {
+        if (!destination || (destination.method === "QRIS") !== isQris) {
           throw new AppError(
             "VALIDATION_ERROR",
             isQris
@@ -236,7 +194,24 @@ export async function recordPaymentForReview(params: {
         .for("update");
       if (!folio)
         throw new AppError("CONFLICT", "Data tagihan booking tidak ditemukan");
-      if (reservation.status === "COMPLETED") {
+      if (verify) {
+        const [pending] = await tx
+          .select({ id: payments.id })
+          .from(payments)
+          .where(
+            and(
+              eq(payments.folioId, folio.id),
+              eq(payments.status, "PENDING_VERIFICATION"),
+            ),
+          )
+          .limit(1);
+        if (pending)
+          throw new AppError(
+            "CONFLICT",
+            "Selesaikan verifikasi pembayaran yang sudah tercatat terlebih dahulu.",
+          );
+      }
+      if (verify || reservation.status === "COMPLETED") {
         const balanceResult = await tx.execute<{ balanceIdr: string }>(sql`
           select coalesce(sum(case when entry_type = 'DEBIT'
             then total_amount_idr else -total_amount_idr end), 0)::text as "balanceIdr"
@@ -251,7 +226,9 @@ export async function recordPaymentForReview(params: {
         )
           throw new AppError(
             "CONFLICT",
-            "Booking yang sudah checkout hanya dapat menerima pelunasan sesuai sisa tagihan",
+            reservation.status === "COMPLETED"
+              ? "Booking yang sudah checkout hanya dapat menerima pelunasan sesuai sisa tagihan"
+              : "Nominal pembayaran melebihi sisa tagihan.",
           );
       }
       const [payment] = await tx
@@ -292,21 +269,6 @@ export async function recordPaymentForReview(params: {
         actorUserId: params.session.user.id,
         createdByUserId: params.session.user.id,
       });
-      const reviewEmail = buildBookingStatusEmail({
-        kind: "PAYMENT_RECORDED",
-        language: reservation.language === "en" ? "en" : "id",
-        bookingCode: reservation.bookingCode,
-      });
-      await queuePaymentEmail(tx, {
-        propertyId: params.propertyId,
-        reservationId: reservation.id,
-        recipient: reservation.bookerEmailNormalized,
-        subject: reviewEmail.subject,
-        body: reviewEmail.text,
-        html: reviewEmail.html,
-        emailType: "PAYMENT_RECORDED",
-        key: `payment:${payment.id}:review`,
-      });
       await recordAuditEvent(
         {
           propertyId: params.propertyId,
@@ -327,6 +289,18 @@ export async function recordPaymentForReview(params: {
         },
         tx,
       );
+      if (verify) {
+        const reviewed = await reviewPaymentInTransaction(tx, {
+          ...params,
+          paymentId: payment.id,
+          decision: "VERIFY",
+          reason: "Dana diterima dan diverifikasi oleh staf",
+        });
+        return {
+          ...reviewed,
+          response: { ...reviewed.response, paymentCode: payment.paymentCode },
+        };
+      }
       return {
         resultType: "payment",
         resultId: payment.id,
@@ -340,14 +314,16 @@ export async function recordPaymentForReview(params: {
   );
 }
 
-export async function reviewPayment(params: {
+type ReviewPaymentParams = {
   propertyId: string;
   session: StaffSessionLike;
   paymentId: string;
   decision: "VERIFY" | "REJECT";
   reason: string;
   idempotencyKey: string;
-}) {
+};
+
+export async function reviewPayment(params: ReviewPaymentParams) {
   await requirePermission(params.session, params.propertyId, "payment.manage");
   const reason = params.reason.trim();
   if (reason.length < 3)
@@ -363,279 +339,286 @@ export async function reviewPayment(params: {
       }),
       ownerUserId: params.session.user.id,
     },
-    async (tx) => {
-      const [payment] = await tx
-        .select()
-        .from(payments)
-        .where(eq(payments.id, params.paymentId))
-        .limit(1)
-        .for("update");
-      if (!payment || payment.status !== "PENDING_VERIFICATION") {
-        throw new AppError("CONFLICT", "Payment is not pending verification");
+    (tx) => reviewPaymentInTransaction(tx, { ...params, reason }),
+  );
+}
+
+async function lockPaymentReservation(
+  tx: IdempotencyTransaction,
+  paymentId: string,
+  propertyId: string,
+) {
+  const [reservation] = await tx
+    .select({ reservation: reservations })
+    .from(reservations)
+    .innerJoin(folios, eq(folios.reservationId, reservations.id))
+    .innerJoin(payments, eq(payments.folioId, folios.id))
+    .where(
+      and(eq(payments.id, paymentId), eq(reservations.propertyId, propertyId)),
+    )
+    .limit(1)
+    .for("update", { of: reservations });
+  return reservation?.reservation;
+}
+
+async function reviewPaymentInTransaction(
+  tx: IdempotencyTransaction,
+  params: ReviewPaymentParams,
+) {
+  const { reason } = params;
+  const reservation = await lockPaymentReservation(
+    tx,
+    params.paymentId,
+    params.propertyId,
+  );
+  if (!reservation) throw new AppError("NOT_FOUND", "Reservation not found");
+  const [payment] = await tx
+    .select()
+    .from(payments)
+    .where(eq(payments.id, params.paymentId))
+    .limit(1)
+    .for("update");
+  if (!payment || payment.status !== "PENDING_VERIFICATION") {
+    throw new AppError("CONFLICT", "Payment is not pending verification");
+  }
+  const [folio] = await tx
+    .select()
+    .from(folios)
+    .where(eq(folios.id, payment.folioId))
+    .limit(1)
+    .for("update");
+  if (!folio)
+    throw new AppError(
+      "CONFLICT",
+      "Data tagihan untuk pembayaran tidak ditemukan",
+    );
+  const now = new Date();
+  if (params.decision === "REJECT") {
+    await tx
+      .update(payments)
+      .set({
+        status: "REJECTED",
+        updatedAt: now,
+        updatedByUserId: params.session.user.id,
+      })
+      .where(eq(payments.id, payment.id));
+    await tx.insert(paymentStatusEvents).values({
+      paymentId: payment.id,
+      action: "REJECT",
+      fromStatus: payment.status,
+      toStatus: "REJECTED",
+      reason,
+      actorUserId: params.session.user.id,
+      createdByUserId: params.session.user.id,
+    });
+    if (
+      reservation.status === "ON_HOLD" &&
+      reservation.paymentDeadlineAt &&
+      reservation.paymentDeadlineAt <= now
+    ) {
+      await expireReservationInTransaction(
+        tx,
+        reservation.id,
+        params.session.user.id,
+        "Payment rejected after deadline",
+      );
+    }
+  } else {
+    const [entry] = await tx
+      .insert(folioEntries)
+      .values({
+        folioId: folio.id,
+        entryType: "CREDIT",
+        category: "PAYMENT",
+        description: `Payment ${payment.paymentCode}`,
+        sourceType: "PAYMENT",
+        sourceId: payment.id,
+        serviceDate: now.toISOString().slice(0, 10),
+        quantity: "1",
+        unitAmountIdr: payment.amountIdr,
+        netAmountIdr: payment.amountIdr,
+        totalAmountIdr: payment.amountIdr,
+        pricingSnapshot: {
+          method: payment.method,
+          verifiedAt: now.toISOString(),
+        },
+        idempotencyKey: `payment-verify:${payment.id}`,
+        postedByUserId: params.session.user.id,
+        createdByUserId: params.session.user.id,
+      })
+      .returning({ id: folioEntries.id });
+    if (!entry) throw new Error("Failed to post payment to folio");
+    await tx
+      .update(payments)
+      .set({
+        status: "VERIFIED",
+        verifiedAt: now,
+        verifiedByUserId: params.session.user.id,
+        folioEntryId: entry.id,
+        updatedAt: now,
+        updatedByUserId: params.session.user.id,
+      })
+      .where(eq(payments.id, payment.id));
+    await tx.insert(paymentStatusEvents).values({
+      paymentId: payment.id,
+      action: "VERIFY",
+      fromStatus: payment.status,
+      toStatus: "VERIFIED",
+      reason,
+      actorUserId: params.session.user.id,
+      createdByUserId: params.session.user.id,
+    });
+    if (reservation.status === "COMPLETED") {
+      const balanceResult = await tx.execute<{ balanceIdr: string }>(sql`
+        select coalesce(sum(case when entry_type = 'DEBIT'
+          then total_amount_idr else -total_amount_idr end), 0)::text as "balanceIdr"
+        from folio_entries
+        where folio_id = ${folio.id}
+      `);
+      const balanceIdr = Number(balanceResult.rows[0]?.balanceIdr ?? 0);
+      if (Math.abs(balanceIdr) < 0.5 && folio.status === "OPEN") {
+        await tx
+          .update(folios)
+          .set({
+            status: "CLOSED",
+            closedAt: now,
+            closedByUserId: params.session.user.id,
+            updatedByUserId: params.session.user.id,
+          })
+          .where(eq(folios.id, folio.id));
+        await tx.insert(folioStatusEvents).values({
+          folioId: folio.id,
+          action: "CLOSE_AFTER_LATE_SETTLEMENT",
+          fromStatus: "OPEN",
+          toStatus: "CLOSED",
+          reason,
+          guardResult: { balanceIdr },
+          actorUserId: params.session.user.id,
+          createdByUserId: params.session.user.id,
+        });
       }
-      const [folio] = await tx
-        .select()
-        .from(folios)
-        .where(eq(folios.id, payment.folioId))
-        .limit(1)
-        .for("update");
-      if (!folio)
-        throw new AppError(
-          "CONFLICT",
-          "Data tagihan untuk pembayaran tidak ditemukan",
-        );
-      const [reservation] = await tx
-        .select()
-        .from(reservations)
+    }
+    const verified = await tx
+      .select({ amountIdr: payments.amountIdr })
+      .from(payments)
+      .where(
+        and(eq(payments.folioId, folio.id), eq(payments.status, "VERIFIED")),
+      );
+    const verifiedTotal = verified.reduce(
+      (total, row) => total + Number(row.amountIdr),
+      0,
+    );
+    const previouslyVerifiedTotal = verifiedTotal - Number(payment.amountIdr);
+    const fullyPaid = verifiedTotal >= Number(reservation.requiredPaymentIdr);
+    if (fullyPaid && reservation.status === "ON_HOLD") {
+      await tx
+        .update(reservations)
+        .set({
+          status: "CONFIRMED",
+          guaranteed: true,
+          updatedAt: now,
+          updatedByUserId: params.session.user.id,
+        })
+        .where(eq(reservations.id, reservation.id));
+      await tx.insert(reservationStatusEvents).values({
+        reservationId: reservation.id,
+        action: "CONFIRM_AFTER_FULL_PAYMENT",
+        fromStatus: "ON_HOLD",
+        toStatus: "CONFIRMED",
+        actorUserId: params.session.user.id,
+        reason,
+        guardResult: {
+          requiredPaymentIdr: reservation.requiredPaymentIdr,
+          verifiedTotal,
+        },
+        createdByUserId: params.session.user.id,
+      });
+      const claims = await tx
+        .update(inventoryClaims)
+        .set({ claimType: "COMMITTED", expiresAt: null, updatedAt: now })
         .where(
           and(
-            eq(reservations.id, folio.reservationId),
-            eq(reservations.propertyId, params.propertyId),
+            eq(inventoryClaims.sourceType, "RESERVATION"),
+            eq(inventoryClaims.sourceId, reservation.id),
+            eq(inventoryClaims.claimStatus, "ACTIVE"),
+            eq(inventoryClaims.claimType, "PAYMENT_HOLD"),
           ),
         )
-        .limit(1)
-        .for("update");
-      if (!reservation)
-        throw new AppError("NOT_FOUND", "Reservation not found");
-      const now = new Date();
-      if (params.decision === "REJECT") {
-        await tx
-          .update(payments)
-          .set({
-            status: "REJECTED",
-            updatedAt: now,
-            updatedByUserId: params.session.user.id,
-          })
-          .where(eq(payments.id, payment.id));
-        await tx.insert(paymentStatusEvents).values({
-          paymentId: payment.id,
-          action: "REJECT",
-          fromStatus: payment.status,
-          toStatus: "REJECTED",
-          reason,
-          actorUserId: params.session.user.id,
-          createdByUserId: params.session.user.id,
-        });
-        if (
-          reservation.status === "ON_HOLD" &&
-          reservation.paymentDeadlineAt &&
-          reservation.paymentDeadlineAt <= now
-        ) {
-          await expireReservationInTransaction(
-            tx,
-            reservation.id,
-            params.session.user.id,
-            "Payment rejected after deadline",
-          );
-        }
-      } else {
-        const [entry] = await tx
-          .insert(folioEntries)
-          .values({
-            folioId: folio.id,
-            entryType: "CREDIT",
-            category: "PAYMENT",
-            description: `Payment ${payment.paymentCode}`,
-            sourceType: "PAYMENT",
-            sourceId: payment.id,
-            serviceDate: now.toISOString().slice(0, 10),
-            quantity: "1",
-            unitAmountIdr: payment.amountIdr,
-            netAmountIdr: payment.amountIdr,
-            totalAmountIdr: payment.amountIdr,
-            pricingSnapshot: {
-              method: payment.method,
-              verifiedAt: now.toISOString(),
-            },
-            idempotencyKey: `payment-verify:${payment.id}`,
-            postedByUserId: params.session.user.id,
+        .returning({ id: inventoryClaims.id });
+      if (claims.length) {
+        await tx.insert(inventoryClaimEvents).values(
+          claims.map((claim) => ({
+            inventoryClaimId: claim.id,
+            action: "COMMIT_AFTER_FULL_PAYMENT",
+            fromStatus: "ACTIVE",
+            toStatus: "ACTIVE",
+            reason: `Payment ${payment.paymentCode} verified`,
             createdByUserId: params.session.user.id,
-          })
-          .returning({ id: folioEntries.id });
-        if (!entry) throw new Error("Failed to post payment to folio");
-        await tx
-          .update(payments)
-          .set({
-            status: "VERIFIED",
-            verifiedAt: now,
-            verifiedByUserId: params.session.user.id,
-            folioEntryId: entry.id,
-            updatedAt: now,
-            updatedByUserId: params.session.user.id,
-          })
-          .where(eq(payments.id, payment.id));
-        await tx.insert(paymentStatusEvents).values({
-          paymentId: payment.id,
-          action: "VERIFY",
-          fromStatus: payment.status,
-          toStatus: "VERIFIED",
-          reason,
-          actorUserId: params.session.user.id,
-          createdByUserId: params.session.user.id,
-        });
-        if (reservation.status === "COMPLETED") {
-          const balanceResult = await tx.execute<{ balanceIdr: string }>(sql`
-            select coalesce(sum(case when entry_type = 'DEBIT'
-              then total_amount_idr else -total_amount_idr end), 0)::text as "balanceIdr"
-            from folio_entries
-            where folio_id = ${folio.id}
-          `);
-          const balanceIdr = Number(balanceResult.rows[0]?.balanceIdr ?? 0);
-          if (Math.abs(balanceIdr) < 0.5 && folio.status === "OPEN") {
-            await tx
-              .update(folios)
-              .set({
-                status: "CLOSED",
-                closedAt: now,
-                closedByUserId: params.session.user.id,
-                updatedByUserId: params.session.user.id,
-              })
-              .where(eq(folios.id, folio.id));
-            await tx.insert(folioStatusEvents).values({
-              folioId: folio.id,
-              action: "CLOSE_AFTER_LATE_SETTLEMENT",
-              fromStatus: "OPEN",
-              toStatus: "CLOSED",
-              reason,
-              guardResult: { balanceIdr },
-              actorUserId: params.session.user.id,
-              createdByUserId: params.session.user.id,
-            });
-          }
-        }
-        const verified = await tx
-          .select({ amountIdr: payments.amountIdr })
-          .from(payments)
-          .where(
-            and(
-              eq(payments.folioId, folio.id),
-              eq(payments.status, "VERIFIED"),
-            ),
-          );
-        const verifiedTotal = verified.reduce(
-          (total, row) => total + Number(row.amountIdr),
-          0,
+          })),
         );
-        const previouslyVerifiedTotal =
-          verifiedTotal - Number(payment.amountIdr);
-        const fullyPaid =
-          verifiedTotal >= Number(reservation.requiredPaymentIdr);
-        if (
-          reservation.source === "ONLINE" &&
-          fullyPaid &&
-          reservation.status === "ON_HOLD"
-        ) {
-          await tx
-            .update(reservations)
-            .set({
-              status: "CONFIRMED",
-              guaranteed: true,
-              updatedAt: now,
-              updatedByUserId: params.session.user.id,
-            })
-            .where(eq(reservations.id, reservation.id));
-          await tx.insert(reservationStatusEvents).values({
-            reservationId: reservation.id,
-            action: "CONFIRM_AFTER_FULL_PAYMENT",
-            fromStatus: "ON_HOLD",
-            toStatus: "CONFIRMED",
-            actorUserId: params.session.user.id,
-            reason,
-            guardResult: {
-              requiredPaymentIdr: reservation.requiredPaymentIdr,
-              verifiedTotal,
-            },
-            createdByUserId: params.session.user.id,
-          });
-          const claims = await tx
-            .update(inventoryClaims)
-            .set({ claimType: "COMMITTED", expiresAt: null, updatedAt: now })
-            .where(
-              and(
-                eq(inventoryClaims.sourceType, "RESERVATION"),
-                eq(inventoryClaims.sourceId, reservation.id),
-                eq(inventoryClaims.claimStatus, "ACTIVE"),
-                eq(inventoryClaims.claimType, "PAYMENT_HOLD"),
-              ),
-            )
-            .returning({ id: inventoryClaims.id });
-          if (claims.length) {
-            await tx.insert(inventoryClaimEvents).values(
-              claims.map((claim) => ({
-                inventoryClaimId: claim.id,
-                action: "COMMIT_AFTER_FULL_PAYMENT",
-                fromStatus: "ACTIVE",
-                toStatus: "ACTIVE",
-                reason: `Payment ${payment.paymentCode} verified`,
-                createdByUserId: params.session.user.id,
-              })),
-            );
-          }
-          await tx
-            .update(resourceClaims)
-            .set({ expiresAt: null, updatedAt: now })
-            .where(
-              and(
-                inArray(
-                  resourceClaims.reservationRoomId,
-                  tx
-                    .select({ id: reservationRooms.id })
-                    .from(reservationRooms)
-                    .where(eq(reservationRooms.reservationId, reservation.id)),
-                ),
-                eq(resourceClaims.claimStatus, "ACTIVE"),
-              ),
-            );
-        }
-        if (
-          fullyPaid &&
-          previouslyVerifiedTotal < Number(reservation.requiredPaymentIdr)
-        ) {
-          const confirmationEmail = buildBookingStatusEmail({
-            kind: "BOOKING_CONFIRMED",
-            language: reservation.language === "en" ? "en" : "id",
-            bookingCode: reservation.bookingCode,
-          });
-          await queuePaymentEmail(tx, {
-            propertyId: params.propertyId,
-            reservationId: reservation.id,
-            recipient: reservation.bookerEmailNormalized,
-            subject: confirmationEmail.subject,
-            body: confirmationEmail.text,
-            html: confirmationEmail.html,
-            emailType: "BOOKING_CONFIRMED",
-            key: `reservation:${reservation.id}:confirmed`,
-          });
-        }
       }
-      await recordAuditEvent(
-        {
-          propertyId: params.propertyId,
-          actorUserId: params.session.user.id,
-          actorType: "user",
-          action:
-            params.decision === "VERIFY" ? "payment.verify" : "payment.reject",
-          targetType: "payment",
-          targetId: payment.id,
-          before: { status: payment.status },
-          after: {
-            status: params.decision === "VERIFY" ? "VERIFIED" : "REJECTED",
-          },
-          reason,
-          result: "SUCCESS",
-        },
-        tx,
-      );
-      return {
-        resultType: "payment",
-        resultId: payment.id,
-        response: {
-          paymentId: payment.id,
-          status: params.decision === "VERIFY" ? "VERIFIED" : "REJECTED",
-        },
-      };
+      await tx
+        .update(resourceClaims)
+        .set({ expiresAt: null, updatedAt: now })
+        .where(
+          and(
+            inArray(
+              resourceClaims.reservationRoomId,
+              tx
+                .select({ id: reservationRooms.id })
+                .from(reservationRooms)
+                .where(eq(reservationRooms.reservationId, reservation.id)),
+            ),
+            eq(resourceClaims.claimStatus, "ACTIVE"),
+          ),
+        );
+    }
+    if (
+      fullyPaid &&
+      previouslyVerifiedTotal < Number(reservation.requiredPaymentIdr)
+    ) {
+      const confirmationEmail = buildBookingConfirmationEmail({
+        language: reservation.language === "en" ? "en" : "id",
+        bookingCode: reservation.bookingCode,
+      });
+      await queueBookingEmail(tx, {
+        propertyId: params.propertyId,
+        reservationId: reservation.id,
+        recipient: reservation.bookerEmailNormalized,
+        subject: confirmationEmail.subject,
+        body: confirmationEmail.text,
+        html: confirmationEmail.html,
+        emailType: "BOOKING_CONFIRMED",
+        key: `reservation:${reservation.id}:confirmed`,
+      });
+    }
+  }
+  await recordAuditEvent(
+    {
+      propertyId: params.propertyId,
+      actorUserId: params.session.user.id,
+      actorType: "user",
+      action:
+        params.decision === "VERIFY" ? "payment.verify" : "payment.reject",
+      targetType: "payment",
+      targetId: payment.id,
+      before: { status: payment.status },
+      after: {
+        status: params.decision === "VERIFY" ? "VERIFIED" : "REJECTED",
+      },
+      reason,
+      result: "SUCCESS",
     },
+    tx,
   );
+  return {
+    resultType: "payment",
+    resultId: payment.id,
+    response: {
+      paymentId: payment.id,
+      status: params.decision === "VERIFY" ? "VERIFIED" : "REJECTED",
+    },
+  };
 }
 
 export async function voidPayment(params: {
@@ -657,6 +640,13 @@ export async function voidPayment(params: {
       ownerUserId: params.session.user.id,
     },
     async (tx) => {
+      const reservation = await lockPaymentReservation(
+        tx,
+        params.paymentId,
+        params.propertyId,
+      );
+      if (!reservation)
+        throw new AppError("NOT_FOUND", "Reservation not found");
       const [payment] = await tx
         .select()
         .from(payments)
@@ -680,19 +670,6 @@ export async function voidPayment(params: {
           "CONFLICT",
           "Data tagihan untuk pembayaran tidak ditemukan",
         );
-      const [reservation] = await tx
-        .select()
-        .from(reservations)
-        .where(
-          and(
-            eq(reservations.id, folio.reservationId),
-            eq(reservations.propertyId, params.propertyId),
-          ),
-        )
-        .limit(1)
-        .for("update");
-      if (!reservation)
-        throw new AppError("NOT_FOUND", "Reservation not found");
       const now = new Date();
       if (payment.status === "VERIFIED") {
         if (!payment.folioEntryId) {

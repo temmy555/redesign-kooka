@@ -139,6 +139,48 @@
   box-shadow: 0 0 0 4px rgba(98, 125, 97, 0.12);
 }
 
+.loginPasswordField {
+  display: grid;
+  gap: 9px;
+}
+
+.loginPasswordInput {
+  position: relative;
+}
+
+.loginPasswordInput input {
+  padding-inline-end: 56px;
+}
+
+.loginPasswordInput input::-ms-reveal {
+  display: none;
+}
+
+.loginPasswordToggle {
+  position: absolute;
+  inset-block-start: 5px;
+  inset-inline-end: 5px;
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #294a42;
+  cursor: pointer;
+}
+
+.loginPasswordToggle:hover {
+  background: rgba(21, 61, 52, 0.08);
+}
+
+.loginPasswordToggle:focus-visible {
+  outline: 2px solid #627d61;
+  outline-offset: -2px;
+}
+
 .primaryButton,
 .secondaryButton,
 .textButton,
@@ -2020,19 +2062,14 @@
   align-items: stretch;
 }
 
-.stayActionGrid .allocationCard {
-  grid-column: 1;
-  grid-row: 3;
-}
-
 .stayActionGrid .roomMoveCard {
   grid-column: 2;
-  grid-row: 3 / span 2;
+  grid-row: 3;
 }
 
 .stayActionGrid .maintenanceCard {
   grid-column: 1;
-  grid-row: 4;
+  grid-row: 3;
 }
 
 .formCard {
@@ -2059,6 +2096,70 @@
   color: #748079;
   font-size: 11px;
   line-height: 1.6;
+}
+
+.onlineBookingLimit {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(21, 61, 52, 0.14);
+}
+
+.onlineBookingLimit .inlineHint {
+  margin-top: 4px;
+}
+
+.onlineBookingLimitControl {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.onlineBookingLimitSwitch {
+  position: relative;
+  width: 48px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.onlineBookingLimitSwitch::before,
+.onlineBookingLimitSwitch::after {
+  position: absolute;
+  border-radius: 999px;
+  content: "";
+}
+
+.onlineBookingLimitSwitch::before {
+  inset: 9px 0;
+  background: #d9d0c4;
+}
+
+.onlineBookingLimitSwitch::after {
+  top: 13px;
+  left: 4px;
+  width: 18px;
+  height: 18px;
+  background: #fffaf3;
+}
+
+.onlineBookingLimitSwitch[aria-checked="true"]::before {
+  background: #854028;
+}
+
+.onlineBookingLimitSwitch[aria-checked="true"]::after {
+  left: 26px;
+}
+
+.onlineBookingLimitSwitch:disabled {
+  cursor: wait;
 }
 
 .documentPrintItem {
@@ -3522,12 +3623,57 @@
 
 .roomInputRow {
   display: grid;
-  grid-template-columns: minmax(150px, 2fr) repeat(3, minmax(75px, 0.7fr)) auto;
-  gap: 9px;
-  align-items: end;
+  gap: 12px;
   padding: 13px;
   border-radius: 5px;
   background: #edf0e8;
+}
+
+.roomQuantityFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr));
+  gap: 9px;
+}
+
+.roomQuantityControl {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  gap: 2px;
+}
+
+.staffForm .roomQuantityControl input {
+  min-width: 0;
+  padding-inline: 2px;
+  text-align: center;
+}
+
+.roomQuantityControl button {
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid var(--settings-control-border);
+  border-radius: 4px;
+  background: var(--settings-panel);
+  color: var(--settings-accent);
+  cursor: pointer;
+  font: 700 1.15rem/1 var(--sans);
+}
+
+.roomQuantityControl button:hover:not(:disabled) {
+  background: var(--settings-accent-soft);
+}
+
+.roomQuantityControl button:focus-visible {
+  outline: 2px solid var(--settings-accent);
+  outline-offset: 1px;
+}
+
+.roomQuantityControl button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.roomInputRow > .removeButton {
+  justify-self: end;
 }
 
 .removeButton {
@@ -4002,10 +4148,6 @@
     justify-content: flex-end;
   }
 
-  .roomInputRow {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .actionGridWide {
     grid-column: auto;
   }
@@ -4014,7 +4156,6 @@
     grid-template-columns: 1fr;
   }
 
-  .stayActionGrid .allocationCard,
   .stayActionGrid .roomMoveCard,
   .stayActionGrid .maintenanceCard {
     grid-column: auto;
@@ -4138,7 +4279,6 @@
   }
 
   .formGrid,
-  .roomInputRow,
   .attendancePeriodGrid {
     grid-template-columns: 1fr;
   }
@@ -4816,9 +4956,13 @@
   .loginPanel {
     min-height: 100svh;
   }
+}
+
+@media (max-width: 1100px), (max-width: 1366px) and (pointer: coarse) {
   .sidebar {
     transform: translateX(-105%);
     transition: transform 180ms ease;
+    overflow-y: auto;
   }
   .sidebarOpen {
     transform: translateX(0);
@@ -4880,6 +5024,31 @@
   .foodOrderChevron {
     grid-column: 3;
     grid-row: 1 / 3;
+  }
+}
+
+@media (min-width: 700px) and (max-width: 1100px) and (min-height: 500px),
+  (min-width: 700px) and (max-width: 1366px) and (min-height: 500px) and (pointer: coarse) {
+  .staffWorkspace:has([data-pos-register]) {
+    display: flex;
+    height: 100dvh;
+    flex-direction: column;
+  }
+
+  .staffWorkspace:has([data-pos-register]) .mobileHeader {
+    min-height: 50px;
+    flex-shrink: 0;
+  }
+
+  .staffMain:has(> [data-pos-register]) {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    padding: 10px 12px 12px;
+  }
+
+  .staffMain > [data-pos-register] {
+    width: 100%;
   }
 }
 

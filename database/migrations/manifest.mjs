@@ -154,7 +154,8 @@ export const migrations = Object.freeze([
   Object.freeze({
     id: "0026_dashboard_permission",
     path: "database/migrations/after-drizzle/0026_dashboard_permission.sql",
-    description: "Separate dashboard.view permission for the Hari ini dashboard",
+    description:
+      "Separate dashboard.view permission for the Hari ini dashboard",
   }),
   Object.freeze({
     id: "0027_payment_instruction_qris",
@@ -164,6 +165,35 @@ export const migrations = Object.freeze([
   Object.freeze({
     id: "0028_payment_method_qris",
     path: "database/migrations/after-drizzle/0028_payment_method_qris.sql",
-    description: "Record guest payments received through QRIS as their own method",
+    description:
+      "Record guest payments received through QRIS as their own method",
+  }),
+  Object.freeze({
+    id: "0029_online_booking_switch",
+    path: "database/migrations/after-drizzle/0029_online_booking_switch.sql",
+    description: "Allow staff to pause new public online bookings per property",
+  }),
+  Object.freeze({
+    id: "0030_platform_bookings",
+    path: "database/migrations/after-drizzle/0030_platform_bookings.sql",
+    description:
+      "Store prepaid platform bookings and their optional external price and reference",
+  }),
+  Object.freeze({
+    id: "0031_booking_vouchers",
+    path: "database/migrations/after-drizzle/0031_booking_vouchers.sql",
+    description:
+      "Booking vouchers with transactional holds and redemption history",
+  }),
+  Object.freeze({
+    id: "0032_booking_platform_traveloka",
+    path: "database/migrations/after-drizzle/0032_booking_platform_traveloka.sql",
+    description: "Accept Traveloka bookings alongside existing platforms",
+  }),
+  Object.freeze({
+    id: "0033_online_booking_room_limit",
+    path: "database/migrations/after-drizzle/0033_online_booking_room_limit.sql",
+    description:
+      "Optional limit of one website booking room per room type and night",
   }),
 ]);

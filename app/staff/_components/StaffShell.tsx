@@ -76,9 +76,14 @@ export function allowedNavigation(
   items: NavigationItem[] = navigation,
 ) {
   const granted = new Set(permissionCodes);
+  const opensFnbDirectly =
+    granted.has("fnb.order.manage") &&
+    !granted.has("dashboard.view") &&
+    !granted.has("report.view");
   return items.filter(
     (item) =>
-      !item.permissions || item.permissions.some((code) => granted.has(code)),
+      !(opensFnbDirectly && item.href === "/staff") &&
+      (!item.permissions || item.permissions.some((code) => granted.has(code))),
   );
 }
 
@@ -93,6 +98,8 @@ export default function StaffShell({
 }) {
   const pathname = usePathname();
   const router = useRouter();
+  // Renew the persistent cookie through the browser rather than a server render.
+  authClient.useSession();
   const [open, setOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const items = allowedNavigation(permissions);

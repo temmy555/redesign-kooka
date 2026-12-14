@@ -1,6 +1,6 @@
-type BookingEmailLanguage = "id" | "en";
+import type { PublicPaymentMethod } from "./payment-instructions";
 
-type BookingStatusEmailKind = "PAYMENT_RECORDED" | "BOOKING_CONFIRMED";
+type BookingEmailLanguage = "id" | "en";
 
 function escapeHtml(value: string) {
   return value
@@ -19,48 +19,111 @@ function publicUrl(path: string) {
   return `${baseUrl}${path}`;
 }
 
-export function buildBookingStatusEmail(input: {
-  kind: BookingStatusEmailKind;
+export function buildBookingConfirmationEmail(input: {
   language: BookingEmailLanguage;
   bookingCode: string;
 }) {
-  const isEnglish = input.language === "en";
-  const recorded = input.kind === "PAYMENT_RECORDED";
-  const subject = recorded
-    ? isEnglish
-      ? `Payment is being reviewed ${input.bookingCode}`
-      : `Pembayaran sedang diverifikasi ${input.bookingCode}`
-    : isEnglish
-      ? `Booking confirmed ${input.bookingCode}`
-      : `Booking terkonfirmasi ${input.bookingCode}`;
-  const text = recorded
-    ? isEnglish
-      ? `Thank you for your payment for booking ${input.bookingCode}. Our Front Office team is now reviewing it, and your room remains reserved for you in the meantime.`
-      : `Terima kasih atas pembayaran Anda untuk booking ${input.bookingCode}. Tim Front Office kami sedang memeriksanya, dan kamar Anda tetap kami siapkan selama proses ini.`
-    : isEnglish
-      ? `Payment has been verified and booking ${input.bookingCode} is confirmed.`
-      : `Pembayaran telah diverifikasi dan booking ${input.bookingCode} telah terkonfirmasi.`;
-  const eyebrow = recorded
-    ? isEnglish
-      ? "PAYMENT RECEIVED"
-      : "BUKTI PEMBAYARAN DITERIMA"
-    : isEnglish
-      ? "BOOKING CONFIRMED"
-      : "BOOKING TERKONFIRMASI";
-  const title = recorded
-    ? isEnglish
-      ? "We are reviewing your payment."
-      : "Pembayaran Anda sedang kami periksa."
-    : isEnglish
+  const en = input.language === "en";
+  return renderBookingEmail({
+    ...input,
+    subject:
+      (en ? "Booking confirmed " : "Booking terkonfirmasi ") +
+      input.bookingCode,
+    intro: en
+      ? "Payment has been verified and booking " +
+        input.bookingCode +
+        " is confirmed."
+      : "Pembayaran telah diverifikasi dan booking " +
+        input.bookingCode +
+        " telah terkonfirmasi.",
+    eyebrow: en ? "BOOKING CONFIRMED" : "BOOKING TERKONFIRMASI",
+    title: en
       ? "Your stay is confirmed."
-      : "Pemesanan Anda telah terkonfirmasi.";
-  const detail = recorded
-    ? isEnglish
-      ? "We will send you a confirmation email as soon as the review is complete. There is nothing else you need to do, and we look forward to welcoming you to KOOKA Residence Surabaya."
-      : "Kami akan mengirimkan email konfirmasi segera setelah pemeriksaan selesai. Anda tidak perlu melakukan apa pun lagi, dan kami menantikan kedatangan Anda di KOOKA Residence Surabaya."
-    : isEnglish
+      : "Pemesanan Anda telah terkonfirmasi.",
+    detail: en
       ? "Thank you for choosing KOOKA Residence Surabaya. We look forward to welcoming you."
-      : "Terima kasih telah memilih KOOKA Residence Surabaya. Kami menantikan kedatangan Anda.";
+      : "Terima kasih telah memilih KOOKA Residence Surabaya. Kami menantikan kedatangan Anda.",
+  });
+}
+
+export function buildBookingCreatedEmail(input: {
+  language: BookingEmailLanguage;
+  bookingCode: string;
+  totalIdr: number;
+  deadline: Date | null;
+  paymentMethods: PublicPaymentMethod[];
+}) {
+  const en = input.language === "en";
+  const locale = en ? "en-GB" : "id-ID";
+  const amount = new Intl.NumberFormat(locale, {
+    style: "currency",
+    currency: "IDR",
+    maximumFractionDigits: 0,
+  }).format(input.totalIdr);
+  const facts = [en ? "Total due: " + amount : "Total tagihan: " + amount];
+  let detail = en
+    ? "No payment is required. Use the link below to view your booking."
+    : "Booking ini tidak memerlukan pembayaran. Gunakan tautan di bawah untuk melihat booking.";
+  if (input.deadline) {
+    const deadline =
+      new Intl.DateTimeFormat(locale, {
+        timeZone: "Asia/Jakarta",
+        dateStyle: "long",
+        timeStyle: "short",
+        hourCycle: "h23",
+      }).format(input.deadline) + " WIB";
+    const methods = [...new Set(input.paymentMethods)]
+      .map((method) =>
+        method === "QRIS" ? "QRIS" : en ? "bank transfer" : "transfer bank",
+      )
+      .join(en ? " or " : " atau ");
+    facts.push(
+      (en ? "Payment methods: " : "Cara bayar: ") + methods,
+      (en ? "Payment deadline: " : "Batas pembayaran: ") + deadline,
+    );
+    detail = en
+      ? "Open View booking and enter the email address used for this booking. Use the bank details or QRIS code shown there, then send your proof of payment via WhatsApp from that page. We’ll email your confirmation after verification."
+      : "Buka Lihat booking dan masukkan email yang dipakai saat booking. Bayar melalui rekening atau kode QRIS yang tertera, lalu kirim bukti bayar via WhatsApp dari halaman itu. Email konfirmasi dikirim setelah pembayaran diverifikasi.";
+  }
+  return renderBookingEmail({
+    language: input.language,
+    bookingCode: input.bookingCode,
+    subject:
+      (en ? "Booking received " : "Booking diterima ") + input.bookingCode,
+    eyebrow: input.deadline
+      ? en
+        ? "AWAITING PAYMENT"
+        : "MENUNGGU PEMBAYARAN"
+      : en
+        ? "BOOKING RECEIVED"
+        : "BOOKING DITERIMA",
+    title: en
+      ? "We’ve received your booking."
+      : "Booking Anda sudah kami terima.",
+    intro: input.deadline
+      ? en
+        ? "Pay the total below before the deadline to keep your room reserved."
+        : "Bayar sesuai total sebelum batas waktu agar kamar tetap tersedia untuk Anda."
+      : en
+        ? "Your booking details are below."
+        : "Detail booking Anda tercantum di bawah.",
+    facts,
+    detail,
+  });
+}
+
+function renderBookingEmail(input: {
+  language: BookingEmailLanguage;
+  bookingCode: string;
+  subject: string;
+  intro: string;
+  eyebrow: string;
+  title: string;
+  detail: string;
+  facts?: string[];
+}) {
+  const { subject, intro, eyebrow, title, detail, facts } = input;
+  const isEnglish = input.language === "en";
   const button = isEnglish ? "View booking" : "Lihat booking";
   const help = isEnglish
     ? "Need assistance? Please contact our Front Office."
@@ -72,7 +135,15 @@ export function buildBookingStatusEmail(input: {
 
   return {
     subject,
-    text,
+    text: facts
+      ? [
+          intro,
+          (isEnglish ? "Booking code: " : "Kode booking: ") + input.bookingCode,
+          ...facts,
+          detail,
+          button + ": " + bookingUrl,
+        ].join("\n\n")
+      : intro,
     html: `<!doctype html>
 <html lang="${isEnglish ? "en" : "id"}">
   <body style="margin:0;background:#f3efe7;color:#153f35;font-family:Arial,Helvetica,sans-serif;">
@@ -89,7 +160,7 @@ export function buildBookingStatusEmail(input: {
               <td style="padding:42px 36px 16px;">
                 <div style="color:#b85e41;font-size:12px;font-weight:700;letter-spacing:2px;line-height:1.5;">${escapeHtml(eyebrow)}</div>
                 <h1 style="margin:14px 0 18px;color:#153f35;font-family:Georgia,'Times New Roman',serif;font-size:34px;line-height:1.15;font-weight:400;">${escapeHtml(title)}</h1>
-                <p style="margin:0;color:#536d66;font-size:16px;line-height:1.7;">${escapeHtml(text)}</p>
+                <p style="margin:0;color:#536d66;font-size:16px;line-height:1.7;">${escapeHtml(intro)}</p>
               </td>
             </tr>
             <tr>
@@ -106,6 +177,7 @@ export function buildBookingStatusEmail(input: {
             </tr>
             <tr>
               <td style="padding:12px 36px 38px;">
+                ${facts?.map((fact) => '<p style="margin:0 0 10px;color:#153f35;font-size:15px;">' + escapeHtml(fact) + "</p>").join("") ?? ""}
                 <p style="margin:0 0 24px;color:#536d66;font-size:15px;line-height:1.7;">${escapeHtml(detail)}</p>
                 <a href="${escapeHtml(bookingUrl)}" style="display:inline-block;background:#153f35;color:#ffffff;text-decoration:none;font-size:13px;font-weight:700;letter-spacing:1.2px;padding:15px 24px;">${escapeHtml(button.toUpperCase())}</a>
               </td>

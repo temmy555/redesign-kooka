@@ -38,6 +38,7 @@ import {
   rowsOf,
   type JsonRecord,
 } from "./admin-workspace-data";
+import VoucherAdmin from "./VoucherAdmin";
 import styles from "../staff.module.css";
 import settingsStyles from "../settings-workspace.module.css";
 import { toJakartaDateString } from "../../../src/platform/clock";
@@ -49,6 +50,7 @@ const areas = [
   ["property", "Properti & waktu"],
   ["rooms", "Kamar"],
   ["commercial", "Harga & pembayaran"],
+  ["vouchers", "Voucher Diskon"],
   ["content", "Landing & menu"],
   ["team", "Staf"],
   ["roles", "Role & akses"],
@@ -95,7 +97,7 @@ export default function AdminWorkspace({
     if (area === "setup") return true;
     if (area === "property") return granted.has("configuration.view");
     if (area === "rooms") return granted.has("room_master.view");
-    if (area === "commercial") return granted.has("commercial.view");
+    if (area === "commercial" || area === "vouchers") return granted.has("commercial.view");
     if (area === "content")
       return granted.has("cms.content.view") || granted.has("commercial.view");
     if (area === "team")
@@ -127,6 +129,7 @@ export default function AdminWorkspace({
     if (granted.has("commercial.view"))
       endpoints.push(
         ["commercial", "/api/staff/admin/commercial-master"],
+        ["vouchers", "/api/staff/admin/vouchers"],
         ["menu", "/api/staff/admin/menu"],
       );
     if (granted.has("cms.content.view"))
@@ -231,6 +234,7 @@ export default function AdminWorkspace({
               active === area
                 ? area === "rooms" ||
                   area === "commercial" ||
+                  area === "vouchers" ||
                   area === "content" ||
                   area === "team" ||
                   area === "roles"
@@ -259,6 +263,7 @@ export default function AdminWorkspace({
       ) : null}
       {active === "property" ? (
         <PropertyAdmin
+          canManage={granted.has("configuration.manage")}
           data={(data.property ?? {}) as JsonRecord}
           key={propertyConfigurationKey(data.property)}
           load={load}
@@ -281,6 +286,13 @@ export default function AdminWorkspace({
           roomData={(data.rooms ?? {}) as JsonRecord}
           load={load}
           loading={loading}
+        />
+      ) : null}
+      {active === "vouchers" ? (
+        <VoucherAdmin
+          canManage={granted.has("commercial.manage")}
+          data={data.vouchers as React.ComponentProps<typeof VoucherAdmin>["data"]}
+          load={load}
         />
       ) : null}
       {active === "content" ? (
@@ -661,8 +673,84 @@ function SetupOverview({
   );
 }
 
-function PropertyAdmin({ data, load, setNotice }: AdminProps) {
+function PropertyAdmin({
+  data,
+  load,
+  setNotice,
+  canManage,
+}: AdminProps & { canManage: boolean }) {
   const property = (data.property ?? {}) as JsonRecord;
+  const [bookingDialogOpen, setBookingDialogOpen] = useState(false);
+  const [savingOnlineBooking, setSavingOnlineBooking] = useState(false);
+  const [savingOnlineLimit, setSavingOnlineLimit] = useState(false);
+  const onlineBookingEnabled = property.onlineBookingEnabled;
+  const onlineLimit = property.onlineBookingLimitToOne;
+  const bookingAction = onlineBookingEnabled
+    ? "Nonaktifkan booking online"
+    : "Aktifkan booking online";
+
+  async function changeOnlineBooking() {
+    if (
+      savingOnlineBooking ||
+      !canManage ||
+      typeof onlineBookingEnabled !== "boolean"
+    )
+      return;
+    const enabled = !onlineBookingEnabled;
+    setSavingOnlineBooking(true);
+    try {
+      await post("/api/staff/admin/configuration", {
+        action: "SET_ONLINE_BOOKING",
+        enabled,
+      });
+      setBookingDialogOpen(false);
+      setNotice({
+        tone: "success",
+        message: enabled
+          ? "Booking online sudah aktif."
+          : "Booking online ditutup sementara.",
+      });
+      await load();
+    } catch (error) {
+      setNotice({
+        tone: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Status booking online gagal disimpan.",
+      });
+    } finally {
+      setSavingOnlineBooking(false);
+    }
+  }
+
+  async function changeOnlineLimit() {
+    if (savingOnlineLimit || !canManage || typeof onlineLimit !== "boolean") return;
+    const enabled = !onlineLimit;
+    setSavingOnlineLimit(true);
+    try {
+      await post("/api/staff/admin/configuration", {
+        action: "SET_ONLINE_BOOKING_LIMIT",
+        enabled,
+      });
+      await load();
+      setNotice({
+        tone: "success",
+        message: enabled
+          ? "Batas booking website sudah aktif."
+          : "Booking website kembali mengikuti stok fisik yang tersedia.",
+      });
+    } catch (error) {
+      setNotice({
+        tone: "error",
+        message: error instanceof Error
+          ? error.message
+          : "Batas booking website gagal disimpan.",
+      });
+    } finally {
+      setSavingOnlineLimit(false);
+    }
+  }
   const settings = Array.isArray(data.settings)
     ? (data.settings as JsonRecord[])
     : [];
@@ -819,6 +907,75 @@ function PropertyAdmin({ data, load, setNotice }: AdminProps) {
   }
   return (
     <div className={styles.actionGrid}>
+      {typeof onlineBookingEnabled === "boolean" ? (
+        <section className={`${styles.formCard} ${styles.actionGridWide}`}>
+          <div className={styles.panelHeader}>
+            <h2>Booking online</h2>
+            <span className={styles.statusPill}>
+              {onlineBookingEnabled ? "Aktif" : "Ditutup sementara"}
+            </span>
+          </div>
+          <div className={styles.staffForm}>
+            <p className={styles.inlineHint}>
+              Atur penerimaan booking baru dari website KOOKA. Staf tetap bisa
+              membuat booking manual dan menangani booking yang sudah masuk.
+            </p>
+            {canManage ? (
+              <div>
+                <button
+                  className={styles.primaryButton}
+                  disabled={savingOnlineBooking}
+                  onClick={() => setBookingDialogOpen(true)}
+                  type="button"
+                >
+                  {bookingAction}
+                </button>
+              </div>
+            ) : null}
+            {typeof onlineLimit === "boolean" ? (
+              <div className={styles.onlineBookingLimit}>
+                <div>
+                  <strong id="online-booking-limit-label">Batasi kuota booking online</strong>
+                  <p className={styles.inlineHint} id="online-booking-limit-scope">
+                    Maksimal 1 kamar per jenis per malam untuk reservasi dari website KOOKA.
+                    Booking manual dan OTA tetap mengikuti stok fisik. Nomor kamar tetap dialokasikan oleh Front Office.
+                  </p>
+                </div>
+                <div className={styles.onlineBookingLimitControl}>
+                  <span>{onlineLimit ? "Aktif" : "Nonaktif"}</span>
+                  {canManage ? (
+                    <button
+                      aria-checked={onlineLimit}
+                      aria-describedby="online-booking-limit-scope"
+                      aria-labelledby="online-booking-limit-label"
+                      className={styles.onlineBookingLimitSwitch}
+                      disabled={savingOnlineLimit}
+                      onClick={() => void changeOnlineLimit()}
+                      role="switch"
+                      type="button"
+                    />
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+      <ActionDialog
+        confirmDisabled={savingOnlineBooking}
+        confirmLabel={savingOnlineBooking ? "Menyimpan…" : bookingAction}
+        description={
+          onlineBookingEnabled
+            ? "Website akan menolak booking baru sampai akses dibuka kembali."
+            : "Website akan kembali menerima booking baru."
+        }
+        onCancel={() => {
+          if (!savingOnlineBooking) setBookingDialogOpen(false);
+        }}
+        onConfirm={() => void changeOnlineBooking()}
+        open={bookingDialogOpen}
+        title={`${bookingAction}?`}
+      />
       <section className={styles.formCard}>
         <div className={styles.panelHeader}>
           <h2>Profil properti</h2>

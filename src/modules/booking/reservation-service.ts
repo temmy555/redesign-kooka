@@ -6,6 +6,7 @@ import {
   bookingQuoteNights,
   bookingQuoteRooms,
   bookingQuotes,
+  bookingVoucherRedemptions,
   folioBillingBuckets,
   folioEntries,
   folioStatusEvents,
@@ -32,12 +33,17 @@ import {
 } from "../../db/schema";
 import { recordAuditEvent } from "../../platform/audit";
 import { requirePermission } from "../../platform/authorization";
+import { toJakartaDateString } from "../../platform/clock";
 import { decryptSensitiveValue } from "../../platform/encryption";
 import { AppError } from "../../platform/errors";
 import { withIdempotency } from "../../platform/idempotency";
 import type { IdempotencyTransaction } from "../../platform/idempotency";
 import { enqueueOutboxEvent } from "../../platform/outbox";
 import type { CreateReservationRequest, StaffSessionLike } from "./contracts";
+import { requireAvailableVoucher } from "./vouchers";
+import { requireOnlineBooking } from "./online-booking";
+import { buildBookingCreatedEmail } from "./customer-email";
+import { queueBookingEmail } from "./queue-booking-email";
 import {
   assertInventoryAvailable,
   ensureInventoryDays,
@@ -146,7 +152,7 @@ async function paymentDeadline(
     )
     .orderBy(desc(propertySettingVersions.effectiveFrom));
   const setting = rows.find((row) => isEffective(row, now));
-  const sameDay = checkInDate === now.toISOString().slice(0, 10);
+  const sameDay = checkInDate === toJakartaDateString(now);
   const defaultMinutes = 60;
   const configured = Number(
     setting?.values[
@@ -187,8 +193,12 @@ export async function createReservation(params: {
       "Online booking requires full payment",
     );
   }
-  const email = normalizeEmail(input.booker.email);
-  if (!email.includes("@") || input.booker.name.trim().length < 2) {
+  const bookerEmail = input.booker.email?.trim() ?? "";
+  const email = normalizeEmail(bookerEmail);
+  if (
+    ((input.source === "ONLINE" || email) && !email.includes("@")) ||
+    input.booker.name.trim().length < 2
+  ) {
     throw new AppError("VALIDATION_ERROR", "Invalid booker details");
   }
   return withIdempotency(
@@ -200,6 +210,8 @@ export async function createReservation(params: {
       ttlMs: 24 * 60 * 60 * 1000,
     },
     async (tx) => {
+      const limitOnline = input.source === "ONLINE" &&
+        (await requireOnlineBooking(params.propertyId, tx)).limitToOne;
       const now = new Date();
       const [quote] = await tx
         .select()
@@ -246,7 +258,7 @@ export async function createReservation(params: {
         params.propertyId,
         roomTypeIds,
         stayDates,
-        { lock: true, now },
+        { lock: true, now, limitOnline },
       );
       const quantities = new Map<string, number>();
       for (const room of quoteRooms) {
@@ -354,7 +366,11 @@ export async function createReservation(params: {
         params.propertyId,
         now,
       );
-      if (input.source === "ONLINE" && paymentInstructions.length === 0) {
+      if (
+        input.source === "ONLINE" &&
+        Number(quote.totalIdr) > 0 &&
+        paymentInstructions.length === 0
+      ) {
         throw new AppError("CONFLICT", "Payment instruction is not configured");
       }
       let cancellationPolicy: typeof policyVersions.$inferSelect | undefined;
@@ -416,21 +432,36 @@ export async function createReservation(params: {
       const totalIdr = Number(quote.totalIdr);
       const paymentMode =
         input.source === "ONLINE" ? "FULL" : (input.paymentMode ?? "FULL");
+      if (
+        quote.voucherId &&
+        totalIdr > 0 &&
+        paymentMode.includes("DEPOSIT") &&
+        (!input.depositValue ||
+          input.depositValue < 1 ||
+          (paymentMode === "PERCENTAGE_DEPOSIT" && input.depositValue > 100))
+      ) {
+        throw new AppError(
+          "VALIDATION_ERROR",
+          "Masukkan nilai deposit yang valid untuk booking ini.",
+        );
+      }
       const requiredPaymentIdr = calculateRequiredPayment(
         input.source,
         totalIdr,
         paymentMode,
         input.depositValue,
       );
-      const deadline =
-        input.source === "ONLINE"
-          ? await paymentDeadline(
-              tx,
-              params.propertyId,
-              quoteRooms[0]!.checkInDate,
-              now,
-            )
-          : null;
+      const awaitingPayment =
+        (input.source === "ONLINE" || Boolean(quote.voucherId)) &&
+        requiredPaymentIdr > 0;
+      const deadline = awaitingPayment
+        ? await paymentDeadline(
+            tx,
+            params.propertyId,
+            quoteRooms[0]!.checkInDate,
+            now,
+          )
+        : null;
       let bookingCode = generateBookingCode(now);
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const [collision] = await tx
@@ -441,8 +472,15 @@ export async function createReservation(params: {
         if (!collision) break;
         bookingCode = generateBookingCode(now);
       }
-      const reservationStatus =
-        input.source === "ONLINE" ? "ON_HOLD" : "CONFIRMED";
+      const reservationStatus = awaitingPayment ? "ON_HOLD" : "CONFIRMED";
+      if (quote.voucherId) {
+        await requireAvailableVoucher(
+          tx,
+          params.propertyId,
+          { id: quote.voucherId },
+          reservationLanguage,
+        );
+      }
       const [reservation] = await tx
         .insert(reservations)
         .values({
@@ -451,7 +489,7 @@ export async function createReservation(params: {
           source: input.source,
           status: reservationStatus,
           bookerName: input.booker.name.trim(),
-          bookerEmail: input.booker.email.trim(),
+          bookerEmail,
           bookerEmailNormalized: email,
           bookerPhone: input.booker.phone?.trim() || null,
           language: quote.language,
@@ -477,6 +515,15 @@ export async function createReservation(params: {
         })
         .returning({ id: reservations.id });
       if (!reservation) throw new Error("Failed to create reservation");
+      if (quote.voucherId) {
+        await tx.insert(bookingVoucherRedemptions).values({
+          voucherId: quote.voucherId,
+          reservationId: reservation.id,
+          discountIdr: quote.voucherDiscountIdr,
+          status: awaitingPayment ? "HELD" : "USED",
+          resolvedAt: awaitingPayment ? null : now,
+        });
+      }
       if (paymentInstructions.length) {
         await tx.insert(reservationPaymentInstructions).values(
           paymentInstructions.map((instruction, index) => ({
@@ -492,10 +539,11 @@ export async function createReservation(params: {
         action: "CREATE",
         toStatus: reservationStatus,
         actorUserId: params.session?.user.id ?? null,
-        reason:
-          input.source === "ONLINE"
-            ? "Awaiting full payment verification"
-            : "Front Office manual booking",
+        reason: awaitingPayment
+          ? "Awaiting required payment verification"
+          : input.source === "ADMIN_MANUAL"
+            ? "Front Office manual booking"
+            : "No payment required",
         guardResult: { source: input.source, requiredPaymentIdr },
       });
       const [guest] = await tx
@@ -503,7 +551,7 @@ export async function createReservation(params: {
         .values({
           propertyId: params.propertyId,
           fullName: input.booker.name.trim(),
-          email: input.booker.email.trim(),
+          email: bookerEmail || null,
           phone: input.booker.phone?.trim() || null,
           createdByUserId: params.session?.user.id ?? null,
           updatedByUserId: params.session?.user.id ?? null,
@@ -573,7 +621,7 @@ export async function createReservation(params: {
             resourceInventoryDayId,
             reservationRoomId: reservationRoom.id,
             quantity: extraBed.quantity,
-            expiresAt: input.source === "ONLINE" ? deadline : null,
+            expiresAt: deadline,
             idempotencyKey: `reservation-resource:${reservation.id}:${reservationRoom.id}:${night.stayDate}`,
           });
         }
@@ -643,13 +691,12 @@ export async function createReservation(params: {
             .insert(inventoryClaims)
             .values({
               inventoryDayId,
-              claimType:
-                input.source === "ONLINE" ? "PAYMENT_HOLD" : "COMMITTED",
+              claimType: awaitingPayment ? "PAYMENT_HOLD" : "COMMITTED",
               sourceType: "RESERVATION",
               sourceId: reservation.id,
               reservationRoomId: reservationRoom.id,
               quantity: 1,
-              expiresAt: input.source === "ONLINE" ? deadline : null,
+              expiresAt: deadline,
               idempotencyKey: `reservation:${reservation.id}:${reservationRoom.id}:${night.stayDate}`,
             })
             .returning({ id: inventoryClaims.id });
@@ -657,8 +704,7 @@ export async function createReservation(params: {
             throw new Error("Failed to create reservation inventory claim");
           await tx.insert(inventoryClaimEvents).values({
             inventoryClaimId: claim.id,
-            action:
-              input.source === "ONLINE" ? "CREATE_PAYMENT_HOLD" : "COMMIT",
+            action: awaitingPayment ? "CREATE_PAYMENT_HOLD" : "COMMIT",
             toStatus: "ACTIVE",
             reason: `Reservation ${bookingCode}`,
           });
@@ -721,7 +767,9 @@ export async function createReservation(params: {
             quantity: "1",
             unitAmountIdr: night.roomRateIdr,
             netAmountIdr: String(
-              Number(night.roomRateIdr) - Number(night.discountIdr),
+              quote.voucherId
+                ? roomTotal - roomServiceCharge - roomTax
+                : Number(night.roomRateIdr) - Number(night.discountIdr),
             ),
             discountAmountIdr: night.discountIdr,
             serviceChargeAmountIdr: String(roomServiceCharge),
@@ -765,7 +813,7 @@ export async function createReservation(params: {
         }
       }
 
-      if (input.source === "ONLINE" && deadline && paymentInstructions.length) {
+      if (deadline) {
         await enqueueOutboxEvent(
           {
             topic: "booking.reservation-expire",
@@ -776,6 +824,27 @@ export async function createReservation(params: {
           },
           tx,
         );
+      }
+      if (input.source === "ONLINE") {
+        const emailContent = buildBookingCreatedEmail({
+          language: reservationLanguage,
+          bookingCode,
+          totalIdr,
+          deadline,
+          paymentMethods: paymentInstructions.map(({ method }) =>
+            method === "QRIS" ? "QRIS" : "BANK_TRANSFER",
+          ),
+        });
+        await queueBookingEmail(tx, {
+          propertyId: params.propertyId,
+          reservationId: reservation.id,
+          recipient: email,
+          subject: emailContent.subject,
+          body: emailContent.text,
+          html: emailContent.html,
+          emailType: "BOOKING_CREATED",
+          key: "reservation:" + reservation.id + ":created",
+        });
       }
       await recordAuditEvent(
         {

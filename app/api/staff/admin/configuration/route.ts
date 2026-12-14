@@ -8,6 +8,8 @@ import {
   publishPropertySettingVersion,
   retirePropertySettingVersion,
   reviewPropertySettingVersion,
+  setOnlineBookingEnabled,
+  setOnlineBookingLimit,
   updatePropertyProfile,
 } from "../../../../../src/modules/configuration/property-settings";
 import { AuthorizationError } from "../../../../../src/platform/authorization";
@@ -40,6 +42,8 @@ const actionSchema = z.discriminatedUnion("action", [
     reason,
   }),
   z.object({ action: z.literal("PREVIEW_SETTING"), input: settingInput }),
+  z.object({ action: z.literal("SET_ONLINE_BOOKING"), enabled: z.boolean() }),
+  z.object({ action: z.literal("SET_ONLINE_BOOKING_LIMIT"), enabled: z.boolean() }),
   z.object({ action: z.literal("CREATE_SETTING_DRAFT"), input: settingInput }),
   z.object({
     action: z.literal("REVIEW_SETTING"),
@@ -107,6 +111,17 @@ export async function POST(request: Request) {
     const requestContext = await context();
     const body = actionSchema.parse(await request.json());
     switch (body.action) {
+      case "SET_ONLINE_BOOKING":
+        return NextResponse.json(
+          await setOnlineBookingEnabled({
+            ...requestContext,
+            enabled: body.enabled,
+          }),
+        );
+      case "SET_ONLINE_BOOKING_LIMIT":
+        return NextResponse.json(
+          await setOnlineBookingLimit({ ...requestContext, enabled: body.enabled }),
+        );
       case "UPDATE_PROPERTY_PROFILE":
         return NextResponse.json(
           await updatePropertyProfile({ ...requestContext, ...body }),

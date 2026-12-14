@@ -28,10 +28,29 @@ const edits: Record<string, string> = {
 };
 const editedPhotos = new Set(Object.values(edits));
 
+/** Room photos used when a room type has no photo in Pengaturan yet. */
+export const LANDING_ROOM_FALLBACK_IMAGES = [
+  "/images/kooka-assets/ark-05044.jpg",
+  "/images/kooka-assets/ark-05050.jpg",
+  "/images/kooka-assets/ark-05060.jpg",
+  "/images/kooka-assets/ark-05070.jpg",
+  "/images/kooka-assets/ark-05080.jpg",
+];
+
 export function landingPhoto(src: string) {
   const url = edits[src] ?? src;
   return {
     src: url,
     className: editedPhotos.has(url) ? undefined : "landing-photo-grade",
   };
+}
+
+const authenticImageReplacements: Record<string, string> = {
+  "/images/kooka-hero.jpeg": "/images/kooka-assets/ark-05080.jpg",
+  "/images/tropical-courtyard.jpg": "/images/kooka-assets/ark-05070.jpg",
+  "/images/gallery-room.jpg": "/images/kooka-assets/ark-05100.jpg",
+};
+
+export function authenticImage(value: string) {
+  return authenticImageReplacements[value] ?? value;
 }

@@ -63,6 +63,14 @@ const ALLOWED_MIME_TYPES: Record<
       bytes.length >= 12 && bytes.subarray(4, 8).toString("ascii") === "ftyp",
   },
 };
+export function detectPngOrJpegMimeType(bytes: Buffer) {
+  return (
+    (["image/png", "image/jpeg"] as const).find((mimeType) =>
+      ALLOWED_MIME_TYPES[mimeType].matchesSignature(bytes),
+    ) ?? null
+  );
+}
+
 const MAX_IMAGE_DIMENSION = 12_000;
 const MAX_IMAGE_PIXELS = 40_000_000;
 const PNG_METADATA_CHUNKS = new Set(["eXIf", "iTXt", "tEXt", "tIME", "zTXt"]);

@@ -1354,3 +1354,25 @@ fieldset.fields {
   border-radius: 7px;
   background: #fff;
 }
+
+.voucherQuota {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 82px), 1fr));
+  gap: 10px;
+  margin: 0;
+  padding-block: 12px;
+  border-block: 1px solid var(--settings-line);
+}
+
+.voucherQuota dt {
+  color: var(--settings-muted);
+  font-size: 0.8125rem;
+}
+
+.voucherQuota dd {
+  margin: 0;
+  font-size: 1.3rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}

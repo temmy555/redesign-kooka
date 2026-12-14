@@ -5,14 +5,17 @@ const mocks = vi.hoisted(() => ({
   requireCurrentSession: vi.fn(),
   cookies: vi.fn(),
   searchAvailability: vi.fn(),
+  getOnlineBookingSettings: vi.fn(),
   createBookingQuote: vi.fn(),
   getPublicCheckoutPolicies: vi.fn(),
   getPublicPaymentMethods: vi.fn(async () => ["BANK_TRANSFER"]),
   createReservation: vi.fn(),
+  createPlatformBooking: vi.fn(),
   cancelReservation: vi.fn(),
   createCustomerLookupSession: vi.fn(),
   getCustomerBooking: vi.fn(),
   recordPaymentForReview: vi.fn(),
+  recordAndVerifyPayment: vi.fn(),
   reviewPayment: vi.fn(),
   voidPayment: vi.fn(),
   logError: vi.fn(),
@@ -31,6 +34,9 @@ vi.mock("../../src/platform/logger", () => ({
 vi.mock("../../src/modules/booking/availability", () => ({
   searchAvailability: mocks.searchAvailability,
 }));
+vi.mock("../../src/modules/booking/online-booking", () => ({
+  getOnlineBookingSettings: mocks.getOnlineBookingSettings,
+}));
 vi.mock("../../src/modules/booking/quote-service", () => ({
   createBookingQuote: mocks.createBookingQuote,
 }));
@@ -42,12 +48,16 @@ vi.mock("../../src/modules/booking/reservation-service", () => ({
   createReservation: mocks.createReservation,
   cancelReservation: mocks.cancelReservation,
 }));
+vi.mock("../../src/modules/booking/platform-booking", () => ({
+  createPlatformBooking: mocks.createPlatformBooking,
+}));
 vi.mock("../../src/modules/booking/customer-lookup", () => ({
   createCustomerLookupSession: mocks.createCustomerLookupSession,
   getCustomerBooking: mocks.getCustomerBooking,
 }));
 vi.mock("../../src/modules/booking/payment-service", () => ({
   recordPaymentForReview: mocks.recordPaymentForReview,
+  recordAndVerifyPayment: mocks.recordAndVerifyPayment,
   reviewPayment: mocks.reviewPayment,
   voidPayment: mocks.voidPayment,
 }));
@@ -97,6 +107,7 @@ describe("booking and payment routes", () => {
       mock.mockResolvedValue({ ok: true });
     }
     mocks.getActivePropertyId.mockResolvedValue(U2);
+    mocks.getOnlineBookingSettings.mockResolvedValue({ enabled: true, limitToOne: false });
     mocks.requireCurrentSession.mockResolvedValue({ user: { id: U1 } });
     mocks.cookies.mockResolvedValue({ get: vi.fn(), set: vi.fn() });
   });
@@ -111,7 +122,23 @@ describe("booking and payment routes", () => {
     expect(mocks.searchAvailability).toHaveBeenCalledWith(
       U2,
       expect.objectContaining({ rooms: 1, adults: 2 }),
+      false,
     );
+  });
+
+  it("keeps availability browsable while online booking is paused", async () => {
+    mocks.getOnlineBookingSettings.mockResolvedValueOnce({ enabled: false, limitToOne: true });
+    mocks.searchAvailability.mockResolvedValueOnce({ roomTypes: [{ nameEn: "Deluxe" }] });
+    const response = await availabilityGet(
+      new Request(
+        "http://localhost/api/booking/availability?checkInDate=2026-08-03&checkoutDate=2026-08-04&rooms=1&adults=2",
+      ),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      bookingPaused: true,
+      roomTypes: [{ nameEn: "Deluxe" }],
+    });
   });
 
   it("rejects invalid public availability", async () => {
@@ -304,6 +331,31 @@ describe("booking and payment routes", () => {
       201,
     ],
     [
+      "RESERVE_WITHOUT_CONTACT",
+      {
+        action: "RESERVE",
+        quoteId: U1,
+        booker: { name: "Budi Santoso", email: "", phone: null },
+        paymentMode: "FULL",
+        acknowledgedPolicyVersionIds: [],
+      },
+      "createReservation",
+      201,
+    ],
+    [
+      "RESERVE_PLATFORM",
+      {
+        action: "RESERVE_PLATFORM",
+        platform: "AGODA",
+        guestName: "Budi Santoso",
+        roomTypeId: U1,
+        checkInDate: "2026-08-03",
+        checkoutDate: "2026-08-04",
+      },
+      "createPlatformBooking",
+      201,
+    ],
+    [
       "CANCEL",
       {
         action: "CANCEL",
@@ -312,6 +364,19 @@ describe("booking and payment routes", () => {
       },
       "cancelReservation",
       200,
+    ],
+    [
+      "RESERVE_PLATFORM_TRAVELOKA",
+      {
+        action: "RESERVE_PLATFORM",
+        platform: "TRAVELOKA",
+        guestName: "Budi Santoso",
+        roomTypeId: U1,
+        checkInDate: "2026-08-03",
+        checkoutDate: "2026-08-04",
+      },
+      "createPlatformBooking",
+      201,
     ],
   ])(
     "dispatches staff booking action %s",
@@ -337,6 +402,18 @@ describe("booking and payment routes", () => {
         proofFileId: U2,
       },
       "recordPaymentForReview",
+      201,
+    ],
+    [
+      "RECORD_AND_VERIFY",
+      {
+        action: "RECORD_AND_VERIFY",
+        reservationId: U1,
+        amountIdr: 500000,
+        method: "CASH",
+        receivedAt: "2026-08-03T05:00:00.000Z",
+      },
+      "recordAndVerifyPayment",
       201,
     ],
     [

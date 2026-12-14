@@ -140,8 +140,17 @@ describe("staff authentication config", () => {
     expect(auth.options.emailAndPassword?.sendResetPassword).toBeTypeOf(
       "function",
     );
-    expect(auth.options.session?.disableSessionRefresh).toBe(true);
     expect(auth.options.onAPIError?.onError).toBeTypeOf("function");
+  });
+
+  it("renews persistent staff sessions through the browser", async () => {
+    const { getAuth } = await import("../../src/platform/auth");
+    expect(getAuth().options.session).toMatchObject({
+      expiresIn: 400 * 24 * 60 * 60,
+      updateAge: 24 * 60 * 60,
+      deferSessionRefresh: true,
+    });
+    expect(getAuth().options.session?.disableSessionRefresh).not.toBe(true);
   });
 
   it("queues password-reset delivery without exposing a customer login", async () => {

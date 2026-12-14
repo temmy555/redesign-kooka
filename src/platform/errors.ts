@@ -20,6 +20,8 @@ export type ErrorCode =
   | "NOT_FOUND"
   | "CONFLICT"
   | "RATE_LIMITED"
+  | "ONLINE_BOOKING_PAUSED"
+  | "ONLINE_ROOM_LIMIT"
   | "INTERNAL_ERROR";
 
 const STATUS_BY_CODE: Record<ErrorCode, number> = {
@@ -29,6 +31,8 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   NOT_FOUND: 404,
   CONFLICT: 409,
   RATE_LIMITED: 429,
+  ONLINE_BOOKING_PAUSED: 503,
+  ONLINE_ROOM_LIMIT: 409,
   INTERNAL_ERROR: 500,
 };
 

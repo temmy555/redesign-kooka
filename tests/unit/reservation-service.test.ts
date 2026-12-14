@@ -11,6 +11,7 @@ function chain(rows: unknown[] = []) {
     set: () => link,
     values: () => link,
     returning: () => link,
+    onConflictDoNothing: () => link,
     then: (resolve: (value: unknown[]) => void) => resolve(rows),
   };
   return link;
@@ -29,6 +30,10 @@ const mocks = vi.hoisted(() => ({
   ensureInventoryDays: vi.fn(),
   readInventoryAvailability: vi.fn(),
   assertInventoryAvailable: vi.fn(),
+}));
+
+vi.mock("../../src/modules/booking/online-booking", () => ({
+  requireOnlineBooking: vi.fn().mockResolvedValue({ enabled: true, limitToOne: false }),
 }));
 
 vi.mock("../../src/platform/authorization", () => ({
@@ -112,7 +117,7 @@ describe("reservation conversion and cancellation", () => {
     );
   });
 
-  it("converts an online quote into an on-hold reservation without extra customer emails", async () => {
+  it("queues payment instructions when an online booking is created", async () => {
     const quoteRoom = {
       id: U3,
       quoteId: U2,
@@ -232,11 +237,28 @@ describe("reservation conversion and cancellation", () => {
         accountNumber: "123456789012",
       },
     });
-    expect(mocks.enqueueOutboxEvent).toHaveBeenCalledOnce();
+    expect(mocks.enqueueOutboxEvent).toHaveBeenCalledTimes(2);
     expect(mocks.enqueueOutboxEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         topic: "booking.reservation-expire",
         availableAt: new Date(result.paymentDeadlineAt!),
+      }),
+      expect.anything(),
+    );
+    expect(mocks.enqueueOutboxEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        topic: "notification.email",
+        payload: expect.objectContaining({
+          customerEmailType: "BOOKING_CREATED",
+          to: "budi@example.com",
+          subject: "Booking diterima " + result.bookingCode,
+          text: expect.stringMatching(
+            /Total tagihan: Rp\s?550\.000[\s\S]*Cara bayar: transfer bank[\s\S]*Batas pembayaran: .* WIB/u,
+          ),
+          html: expect.stringContaining(
+            "/booking/lookup?code=" + result.bookingCode,
+          ),
+        }),
       }),
       expect.anything(),
     );
@@ -270,7 +292,7 @@ describe("reservation conversion and cancellation", () => {
     ).rejects.toThrow("Invalid booker details");
   });
 
-  it("creates a manual deposit booking with acknowledged policies and extra bed", async () => {
+  it("creates a manual deposit booking without contact details, with acknowledged policies and extra bed", async () => {
     const extraBed = {
       resourcePoolId: U4,
       quantity: 1,
@@ -388,7 +410,7 @@ describe("reservation conversion and cancellation", () => {
       input: {
         quoteId: U2,
         source: "ADMIN_MANUAL",
-        booker: { name: "Sari Dewi", email: "sari@example.com" },
+        booker: { name: "Sari Dewi" },
         paymentMode: "FIXED_DEPOSIT",
         depositValue: 200000,
         internalNotes: "Group lead will arrive first",

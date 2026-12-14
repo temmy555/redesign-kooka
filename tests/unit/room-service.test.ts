@@ -78,6 +78,20 @@ describe("room service", () => {
     );
   });
 
+  it("blocks physical allocation while a voucher booking awaits confirmation", async () => {
+    mocks.select.mockReturnValueOnce(chain([{ status: "ON_HOLD", hasVoucher: true }]));
+
+    await expect(assignRoom({
+      propertyId: U1,
+      reservationRoomId: U2,
+      roomUnitId: U3,
+      reason: "Front Office allocation",
+      idempotencyKey: "held-voucher-allocation",
+      session,
+    })).rejects.toThrow("Konfirmasi pembayaran booking voucher");
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+
   it("returns every room and masks shared-display guest data", async () => {
     mocks.execute.mockResolvedValue({
       rows: [

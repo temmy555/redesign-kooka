@@ -43,6 +43,30 @@ import {
 } from "./lodging-master";
 import { properties } from "./property";
 
+export const bookingVouchers = pgTable(
+  "booking_vouchers",
+  {
+    id: id(),
+    propertyId: uuid("property_id").notNull().references(() => properties.id, { onDelete: "restrict" }),
+    code: varchar("code", { length: 24 }).notNull(),
+    name: varchar("name", { length: 100 }).notNull(),
+    kind: varchar("kind", { length: 12 }).$type<"FIXED" | "PERCENT">().notNull(),
+    value: integer("value").notNull(),
+    quota: integer("quota").notNull(),
+    startsOn: businessDate("starts_on").notNull(),
+    endsOn: businessDate("ends_on").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    ...trackedColumns,
+  },
+  (table) => [
+    uniqueIndex("uq_booking_vouchers_property_code").on(table.propertyId, table.code),
+    check("ck_booking_voucher_code", sql`${table.code} ~ '^[A-Z0-9-]{1,24}$'`),
+    check("ck_booking_voucher_value", sql`${table.value} > 0 and (${table.kind} = 'FIXED' or (${table.kind} = 'PERCENT' and ${table.value} <= 100))`),
+    check("ck_booking_voucher_quota", sql`${table.quota} > 0`),
+    check("ck_booking_voucher_period", sql`${table.endsOn} >= ${table.startsOn}`),
+  ],
+);
+
 export const bookingQuotes = pgTable(
   "booking_quotes",
   {
@@ -53,6 +77,8 @@ export const bookingQuotes = pgTable(
     displayCurrency: currency("display_currency").notNull().default("IDR"),
     exchangeRateSnapshotId: uuid("exchange_rate_snapshot_id").references(() => exchangeRateSnapshots.id, { onDelete: "restrict" }),
     totalIdr: money("total_idr").notNull(),
+    voucherId: uuid("voucher_id").references(() => bookingVouchers.id, { onDelete: "restrict" }),
+    voucherDiscountIdr: money("voucher_discount_idr").notNull().default("0"),
     displayTotal: money("display_total"),
     expiresAt: utcTimestamp("expires_at").notNull(),
     ...trackedColumns,
@@ -62,6 +88,7 @@ export const bookingQuotes = pgTable(
     check("ck_booking_quote_language", sql`${table.language} in ('id', 'en')`),
     check("ck_booking_quote_currency", sql`${table.displayCurrency} in ('IDR', 'USD', 'AUD')`),
     check("ck_booking_quote_total", sql`${table.totalIdr} >= 0`),
+    check("ck_booking_quote_voucher", sql`(${table.voucherId} is null and ${table.voucherDiscountIdr} = 0) or (${table.voucherId} is not null and ${table.voucherDiscountIdr} > 0)`),
     check("ck_booking_quote_status", sql`${table.status} in ('ACTIVE', 'CONVERTED', 'EXPIRED')`),
   ],
 );
@@ -119,6 +146,9 @@ export const reservations = pgTable(
     bookingCode: varchar("booking_code", { length: 24 }).notNull(),
     source: varchar("source", { length: 40 }).notNull(),
     status: status().notNull().default("DRAFT"),
+    bookingPlatform: varchar("booking_platform", { length: 24 }),
+    platformReference: varchar("platform_reference", { length: 100 }),
+    platformDealTotalIdr: money("platform_deal_total_idr"),
     bookerName: varchar("booker_name", { length: 160 }).notNull(),
     bookerEmail: varchar("booker_email", { length: 320 }).notNull(),
     bookerEmailNormalized: varchar("booker_email_normalized", { length: 320 }).notNull(),
@@ -143,6 +173,11 @@ export const reservations = pgTable(
   },
   (table) => [
     uniqueIndex("uq_reservations_booking_code").on(table.bookingCode),
+    uniqueIndex("uq_reservation_platform_reference")
+      .on(table.propertyId, table.bookingPlatform, sql`upper(${table.platformReference})`)
+      .where(sql`${table.bookingPlatform} is not null and ${table.platformReference} is not null`),
+    check("ck_reservation_platform", sql`${table.bookingPlatform} is null or (${table.source} = 'ADMIN_MANUAL' and ${table.bookingPlatform} in ('AGODA', 'AIRBNB', 'TRIP_COM', 'BOOKING_COM', 'TRAVELOKA'))`),
+    check("ck_reservation_platform_deal", sql`${table.platformDealTotalIdr} is null or (${table.platformDealTotalIdr} >= 0 and ${table.platformDealTotalIdr} = trunc(${table.platformDealTotalIdr}))`),
     index("ix_reservation_lookup").on(table.bookingCode, table.bookerEmailNormalized),
     index("ix_reservations_status_deadline").on(table.status, table.paymentDeadlineAt),
     index("ix_reservations_property_created").on(table.propertyId, table.createdAt),
@@ -152,6 +187,22 @@ export const reservations = pgTable(
     check("ck_reservation_currencies", sql`${table.displayCurrency} in ('IDR', 'USD', 'AUD') and ${table.officialCurrency} = 'IDR'`),
     check("ck_reservation_payment_mode", sql`${table.paymentMode} in ('FULL', 'FIXED_DEPOSIT', 'PERCENTAGE_DEPOSIT', 'PAY_AT_CHECKIN', 'PAY_AT_CHECKOUT')`),
     check("ck_reservation_required_payment", sql`${table.requiredPaymentIdr} >= 0`),
+  ],
+);
+
+export const bookingVoucherRedemptions = pgTable(
+  "booking_voucher_redemptions",
+  {
+    reservationId: uuid("reservation_id").primaryKey().references(() => reservations.id, { onDelete: "cascade" }),
+    voucherId: uuid("voucher_id").notNull().references(() => bookingVouchers.id, { onDelete: "restrict" }),
+    status: varchar("status", { length: 12 }).$type<"HELD" | "USED" | "RELEASED">().notNull(),
+    discountIdr: money("discount_idr").notNull(),
+    createdAt: utcTimestamp("created_at").notNull().defaultNow(),
+    resolvedAt: utcTimestamp("resolved_at"),
+  },
+  (table) => [
+    index("ix_booking_voucher_redemptions_status").on(table.voucherId, table.status),
+    check("ck_booking_voucher_redemption", sql`${table.discountIdr} > 0 and ((${table.status} = 'HELD' and ${table.resolvedAt} is null) or (${table.status} in ('USED', 'RELEASED') and ${table.resolvedAt} is not null))`),
   ],
 );
 
@@ -246,7 +297,7 @@ export const reservationRooms = pgTable(
     lineNumber: integer("line_number").notNull(),
     bookedRoomTypeId: uuid("booked_room_type_id").notNull().references(() => roomTypes.id, { onDelete: "restrict" }),
     fulfilledRoomTypeId: uuid("fulfilled_room_type_id").notNull().references(() => roomTypes.id, { onDelete: "restrict" }),
-    ratePlanVersionId: uuid("rate_plan_version_id").notNull().references(() => ratePlanVersions.id, { onDelete: "restrict" }),
+    ratePlanVersionId: uuid("rate_plan_version_id").references(() => ratePlanVersions.id, { onDelete: "restrict" }),
     checkInDate: businessDate("check_in_date").notNull(),
     checkoutDate: businessDate("checkout_date").notNull(),
     adults: integer("adults").notNull(),

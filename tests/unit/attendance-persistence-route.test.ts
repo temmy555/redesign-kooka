@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   requireCurrentSession: vi.fn(),
   getActivePropertyId: vi.fn(),
+  requirePermission: vi.fn(),
   getSelfAttendance: vi.fn(),
   getAttendanceReport: vi.fn(),
   recordAttendance: vi.fn(),
@@ -18,6 +19,10 @@ vi.mock("../../src/platform/session", () => ({
 vi.mock("../../src/platform/property", () => ({
   getActivePropertyId: mocks.getActivePropertyId,
 }));
+vi.mock("../../src/platform/authorization", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/platform/authorization")>()),
+  requirePermission: mocks.requirePermission,
+}));
 vi.mock("../../src/modules/attendance/attendance-service", () => ({
   getSelfAttendance: mocks.getSelfAttendance,
   getAttendanceReport: mocks.getAttendanceReport,
@@ -31,6 +36,7 @@ vi.mock("../../src/platform/file-storage", () => ({
 }));
 
 import { GET, POST } from "../../app/api/staff/attendance/route";
+import { AuthorizationError } from "../../src/platform/authorization";
 
 const USER_ID = "11111111-1111-4111-a111-111111111111";
 const PROPERTY_ID = "22222222-2222-4222-a222-222222222222";
@@ -71,6 +77,13 @@ describe("attendance persistence route", () => {
       action: "CHECK_IN",
       selfieFileId: FILE_ID,
     });
+  });
+
+  it("rejects restricted attendance before saving the selfie", async () => {
+    mocks.requirePermission.mockRejectedValueOnce(new AuthorizationError("denied"));
+    expect((await POST(clockRequest())).status).toBe(403);
+    expect(mocks.saveStoredFile).not.toHaveBeenCalled();
+    expect(mocks.recordAttendance).not.toHaveBeenCalled();
   });
 
   it("loads self attendance and an authorized report", async () => {

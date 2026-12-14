@@ -26,6 +26,7 @@ const schema = z.object({
   ratePlanCode: z.string().trim().min(1).max(64),
   language: z.enum(["id", "en"]),
   displayCurrency: z.enum(["IDR", "USD", "AUD"]),
+  voucherCode: z.string().trim().min(1).max(24).regex(/^[a-z0-9-]+$/i).optional(),
   rooms: z.array(room).min(1).max(15),
 });
 

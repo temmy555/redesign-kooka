@@ -30,32 +30,17 @@ const steps = [
 
 const identityTypes = ["KTP", "Paspor", "SIM", "KITAS"];
 
-const housekeepingLabels: Record<string, string> = {
-  INSPECTED: "Siap ditempati",
-  CLEAN: "Bersih, belum diperiksa",
-  DIRTY: "Perlu dibersihkan",
-  CLEANING: "Sedang dibersihkan",
-};
-
 export function roomIsOccupied(unit: WizardRoomUnit | undefined | null) {
   return unit?.occupancyStatus === "OCCUPIED";
 }
 
 export function roomIsReady(unit: WizardRoomUnit | undefined | null) {
-  return (
-    !roomIsOccupied(unit) &&
-    unit?.serviceabilityStatus === "IN_SERVICE" &&
-    unit.housekeepingStatus === "INSPECTED"
-  );
+  return !roomIsOccupied(unit) && unit?.serviceabilityStatus === "IN_SERVICE";
 }
 
 function roomStatusLabel(unit: WizardRoomUnit) {
   if (roomIsOccupied(unit)) return "Masih ditempati tamu";
-  if (unit.serviceabilityStatus && unit.serviceabilityStatus !== "IN_SERVICE")
-    return "Dalam perawatan";
-  return (
-    housekeepingLabels[unit.housekeepingStatus ?? ""] ?? "Belum diperiksa"
-  );
+  return roomIsReady(unit) ? "Siap ditempati" : "Dalam perawatan";
 }
 
 const dateFormat = new Intl.DateTimeFormat("id-ID", {

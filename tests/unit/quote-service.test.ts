@@ -29,6 +29,10 @@ const mocks = vi.hoisted(() => ({
   resolveDisplayEstimate: vi.fn(),
 }));
 
+vi.mock("../../src/modules/booking/online-booking", () => ({
+  requireOnlineBooking: vi.fn().mockResolvedValue({ enabled: true, limitToOne: false }),
+}));
+
 vi.mock("../../src/platform/authorization", () => ({
   requirePermission: mocks.requirePermission,
 }));

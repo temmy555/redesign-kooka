@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, lte, or } from "drizzle-orm";
 
 import { getDatabase } from "../../db";
 import {
@@ -51,6 +51,7 @@ export async function getFrontOfficeCatalog(params: {
 }) {
   await requirePermission(params.session, params.propertyId, "booking.manage");
   const db = getDatabase();
+  const now = new Date();
   const [
     roomTypeRows,
     roomUnitRows,
@@ -138,9 +139,18 @@ export async function getFrontOfficeCatalog(params: {
             "NOT_REQUIRED",
           ]),
           inArray(ratePlanVersions.sourceEligibility, ["ALL", "ADMIN_MANUAL"]),
+          lte(ratePlanVersions.effectiveFrom, now),
+          or(
+            isNull(ratePlanVersions.effectiveTo),
+            gt(ratePlanVersions.effectiveTo, now),
+          ),
         ),
       )
-      .orderBy(ratePlans.code, desc(ratePlanVersions.versionNumber)),
+      .orderBy(
+        ratePlans.code,
+        desc(ratePlanVersions.effectiveFrom),
+        desc(ratePlanVersions.versionNumber),
+      ),
     db
       .select({
         roomUnitId: roomUnitNightClaims.roomUnitId,

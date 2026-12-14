@@ -116,14 +116,12 @@ function buildAuthOptions({ allowSignUp }: AuthOptionsParams) {
     },
     session: {
       modelName: "authSessions",
-      // Eight hours is a hard lifetime: Better Auth is explicitly forbidden
-      // from extending expiresAt during session refresh. A shorter idle lock
-      // can later be added at the UI/device layer without weakening this
-      // server-side absolute cap.
-      expiresIn: 60 * 60 * 8,
-      updateAge: 60 * 15,
+      // Match Chrome's cookie lifetime limit. The browser renews the cookie
+      // alongside the database session through POST /get-session.
+      expiresIn: 60 * 60 * 24 * 400,
+      updateAge: 60 * 60 * 24,
       freshAge: 60 * 15,
-      disableSessionRefresh: true,
+      deferSessionRefresh: true,
     },
     account: {
       modelName: "authAccounts",

@@ -12,7 +12,7 @@ describe("canonical application foundation", () => {
   it("renders the selected KOOKA direction", async () => {
     const html = renderToStaticMarkup(await HomePage());
 
-    expect(html).toContain("Urban Tropical Retreat");
+    expect(html).not.toContain("Urban Tropical Retreat");
     expect(html).toContain("A calm, <em>comfortable stay");
     expect(html).toContain("IDR");
   });

@@ -26,6 +26,8 @@ import {
   LANDING_DINING_IMAGE,
   LANDING_EXPERIENCE_IMAGES,
   LANDING_GALLERY_IMAGES,
+  LANDING_ROOM_FALLBACK_IMAGES,
+  authenticImage,
   landingPhoto,
 } from "../src/modules/content/landing-photos";
 import {
@@ -35,34 +37,22 @@ import {
   PublicSelect,
 } from "./PublicFormControls";
 import KookaLogo from "./KookaLogo";
+import PublicWhatsAppLink from "./PublicWhatsAppLink";
+import RoomDetailModal from "./RoomDetailModal";
 
-const WHATSAPP_NUMBER = "6283831455142";
+export { RoomDetailModal };
+
 const WHATSAPP_MESSAGE: Record<PublicLocale, string> = {
   id: "Halo KOOKA Residence, saya ingin bertanya soal ketersediaan kamar",
   en: "Hello KOOKA Residence, I'd like to ask about room availability",
 };
 
-function whatsappHref(locale: PublicLocale) {
-  return `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(WHATSAPP_MESSAGE[locale])}`;
-}
-
-const roomImageFallbacks = [
-  "/images/kooka-assets/ark-05044.jpg",
-  "/images/kooka-assets/ark-05050.jpg",
-  "/images/kooka-assets/ark-05060.jpg",
-  "/images/kooka-assets/ark-05070.jpg",
-  "/images/kooka-assets/ark-05080.jpg",
-];
-
-const authenticImageReplacements: Record<string, string> = {
-  "/images/kooka-hero.jpeg": "/images/kooka-assets/ark-05080.jpg",
-  "/images/tropical-courtyard.jpg": "/images/kooka-assets/ark-05070.jpg",
-  "/images/gallery-room.jpg": "/images/kooka-assets/ark-05100.jpg",
+const EVENT_WHATSAPP_MESSAGE: Record<PublicLocale, string> = {
+  id: "Halo KOOKA Residence, saya ingin bertanya tentang permintaan khusus atau acara privat.\nTanggal rencana: …\nJenis acara atau permintaan: …\nJumlah tamu: …",
+  en: "Hello KOOKA Residence, I'd like to ask about a special request or private event.\nProposed date: …\nEvent or request: …\nNumber of guests: …",
 };
 
-function authenticImage(value: string) {
-  return authenticImageReplacements[value] ?? value;
-}
+const roomImageFallbacks = LANDING_ROOM_FALLBACK_IMAGES;
 
 export function landingValue(
   section: LandingSection | undefined,
@@ -130,11 +120,23 @@ const guestCopyReplacements: Record<string, string> = {
     "You choose a room type when booking. We will prepare the room number based on availability on your arrival day.",
 };
 
+const indonesianGuestLabels: Record<string, string> = {
+  "The KOOKA feeling": "Suasana Kooka",
+  "A quiet corner of the city": "Sudut tenang di tengah kota",
+  "A slower, softer way to stay in Surabaya.":
+    "Nikmati Surabaya dengan ritme yang lebih pelan.",
+  "Your quiet stay in Surabaya": "Rehat tenang di Surabaya",
+};
+
 export function guestFacingText(value: string, locale?: PublicLocale) {
   if (value === "Direct booking") {
     return locale === "id" ? "Reservasi langsung" : "Direct reservation";
   }
-  return guestCopyReplacements[value] ?? value;
+  return (
+    (locale === "id" ? indonesianGuestLabels[value.trim()] : undefined) ??
+    guestCopyReplacements[value] ??
+    value
+  );
 }
 
 function publicAddress(address: string | null | undefined) {
@@ -174,19 +176,45 @@ function EditorialHeading({
   );
 }
 
-export function landingRoomMeta(room: LandingRoomType, locale: PublicLocale) {
-  const guests =
-    locale === "id"
-      ? `maks. ${room.maximumTotalGuests} tamu`
-      : `max. ${room.maximumTotalGuests} guests`;
-  const extra = room.extraBedAllowed
-    ? locale === "id"
-      ? `extra bed hingga ${room.maximumExtraBeds}`
-      : `up to ${room.maximumExtraBeds} extra bed`
-    : locale === "id"
-      ? "tanpa extra bed"
-      : "no extra bed";
-  return [guests, room.bedConfiguration, extra].filter(Boolean).join(", ");
+const defaultRoomDescription: Record<PublicLocale, string> = {
+  id: "Ruang personal yang tenang untuk beristirahat nyaman selama berada di Surabaya.",
+  en: "A calm, personal space for a comfortable and restful stay in Surabaya.",
+};
+
+const roomHighlights: Record<string, Record<PublicLocale, string>> = {
+  "garden suite room": {
+    id: "Pilihan untuk berdua, dengan ruang untuk bersantai setelah seharian di kota.",
+    en: "A room for two, with space to wind down after a day in the city.",
+  },
+  "large mezzanine": {
+    id: "Tata ruang bertingkat yang lebih lega untuk keluarga atau rombongan kecil.",
+    en: "A roomier split-level layout for families or small groups.",
+  },
+  mezzanine: {
+    id: "Kamar bertingkat yang ringkas, cocok untuk singgah sebentar di Surabaya.",
+    en: "A compact split-level room for a short stay in Surabaya.",
+  },
+  "mezzanine suite": {
+    id: "Suite bertingkat untuk keluarga atau teman yang ingin menginap di satu kamar.",
+    en: "A split-level suite for families or friends who want to share one room.",
+  },
+  "two bedroom (connecting room)": {
+    id: "Dua kamar yang terhubung untuk keluarga yang ingin tetap berdekatan dengan ruang tidur terpisah.",
+    en: "Two connecting rooms for families who want to stay close with separate sleeping spaces.",
+  },
+};
+
+function landingRoomDescription(room: LandingRoomType, locale: PublicLocale) {
+  const description = room.description?.trim();
+  if (
+    description &&
+    description !== defaultRoomDescription.id &&
+    description !== defaultRoomDescription.en
+  ) {
+    return description;
+  }
+  const name = room.name.trim().toLowerCase();
+  return roomHighlights[name]?.[locale] ?? defaultRoomDescription[locale];
 }
 
 export function formatMenuPrice(
@@ -220,10 +248,12 @@ function MenuItemRow({
   item,
   locale,
   price,
+  preview = false,
 }: {
   item: PublicMenuData["categories"][number]["items"][number];
   locale: PublicLocale;
   price: MenuPriceFormatter;
+  preview?: boolean;
 }) {
   return (
     <div
@@ -231,7 +261,11 @@ function MenuItemRow({
     >
       <div className="menu-item-copy">
         <strong>{item.name}</strong>
-        {item.description ? <small>{item.description}</small> : null}
+        {item.description ? (
+          <small className={preview ? "menu-preview-description" : undefined}>
+            {item.description}
+          </small>
+        ) : null}
         {!item.available ? (
           <small className="menu-unavailable">
             {locale === "id" ? "Sedang tidak tersedia" : "Currently unavailable"}
@@ -428,203 +462,6 @@ function BookingSearch({
   );
 }
 
-export function RoomDetailModal({
-  room,
-  fallbackImage,
-  locale,
-  onClose,
-  onCheckAvailability,
-}: {
-  room: LandingRoomType;
-  fallbackImage: string;
-  locale: PublicLocale;
-  onClose: () => void;
-  onCheckAvailability: () => void;
-}) {
-  const [activeImage, setActiveImage] = useState(0);
-  const closeButton = useRef<HTMLButtonElement>(null);
-  const images = room.media.length
-    ? room.media
-    : [
-        {
-          id: `fallback-${room.id}`,
-          url: fallbackImage,
-          alt: `${room.name}, KOOKA Residence Surabaya`,
-          caption: null,
-          sortOrder: 0,
-        },
-      ];
-  const currentImage = images[activeImage] ?? images[0]!;
-
-  useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    closeButton.current?.focus();
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [onClose, room.id]);
-
-  const details = [
-    {
-      label: locale === "id" ? "Kapasitas" : "Capacity",
-      value:
-        locale === "id"
-          ? `Maks. ${room.maximumTotalGuests} tamu`
-          : `Max. ${room.maximumTotalGuests} guests`,
-    },
-    {
-      label: locale === "id" ? "Tamu dewasa" : "Adults",
-      value:
-        locale === "id"
-          ? `Maks. ${room.maximumAdults} dewasa`
-          : `Max. ${room.maximumAdults} adults`,
-    },
-    {
-      label: locale === "id" ? "Tempat tidur" : "Bed",
-      value:
-        room.bedConfiguration ||
-        (locale === "id"
-          ? "Konfirmasi ke Front Office"
-          : "Confirm with Front Office"),
-    },
-    {
-      label: "Extra bed",
-      value: room.extraBedAllowed
-        ? locale === "id"
-          ? `Tersedia hingga ${room.maximumExtraBeds}`
-          : `Available up to ${room.maximumExtraBeds}`
-        : locale === "id"
-          ? "Tidak tersedia"
-          : "Not available",
-    },
-  ];
-
-  return (
-    <div className="room-modal-shell">
-      <button
-        aria-label={
-          locale === "id" ? "Tutup detail kamar" : "Close room details"
-        }
-        className="room-modal-backdrop"
-        onClick={onClose}
-        type="button"
-      />
-      <section
-        aria-labelledby={`room-detail-title-${room.id}`}
-        aria-modal="true"
-        className="room-modal"
-        role="dialog"
-      >
-        <button
-          aria-label={locale === "id" ? "Tutup" : "Close"}
-          className="room-modal-close"
-          onClick={onClose}
-          ref={closeButton}
-          type="button"
-        >
-          <span aria-hidden="true">×</span>
-        </button>
-        <div className="room-modal-gallery">
-          <div className="room-modal-hero">
-            <Image
-              alt={currentImage.alt}
-              fill
-              priority
-              sizes="(max-width: 820px) 100vw, 58vw"
-              {...landingPhoto(authenticImage(currentImage.url))}
-            />
-            {images.length > 1 ? (
-              <span className="room-gallery-count">
-                {activeImage + 1} / {images.length}
-              </span>
-            ) : null}
-          </div>
-          {images.length > 1 ? (
-            <div
-              aria-label={locale === "id" ? "Galeri kamar" : "Room gallery"}
-              className="room-modal-thumbnails"
-            >
-              {images.map((image, index) => (
-                <button
-                  aria-label={
-                    locale === "id"
-                      ? `Lihat foto ${index + 1}`
-                      : `View photo ${index + 1}`
-                  }
-                  aria-pressed={activeImage === index}
-                  className={activeImage === index ? "is-active" : undefined}
-                  key={image.id}
-                  onClick={() => setActiveImage(index)}
-                  type="button"
-                >
-                  <Image
-                    alt=""
-                    fill
-                    sizes="92px"
-                    {...landingPhoto(authenticImage(image.url))}
-                  />
-                </button>
-              ))}
-            </div>
-          ) : null}
-        </div>
-        <div className="room-modal-content">
-          <p className="eyebrow">
-            {locale === "id" ? "Detail kamar" : "Room details"}
-          </p>
-          <h2 id={`room-detail-title-${room.id}`}>{room.name}</h2>
-          <p className="room-modal-description">
-            {room.description ||
-              (locale === "id"
-                ? "Ruang personal yang tenang untuk beristirahat nyaman selama berada di Surabaya."
-                : "A calm, personal space for a comfortable and restful stay in Surabaya.")}
-          </p>
-          <dl className="room-detail-facts">
-            {details.map((detail) => (
-              <div key={detail.label}>
-                <dt>{detail.label}</dt>
-                <dd>{detail.value}</dd>
-              </div>
-            ))}
-          </dl>
-          <div className="room-amenities">
-            <h3>{locale === "id" ? "Fasilitas kamar" : "Room amenities"}</h3>
-            {room.amenities.length ? (
-              <ul>
-                {room.amenities.map((amenity) => (
-                  <li key={amenity.code}>
-                    <span aria-hidden="true">✓</span>
-                    {amenity.name}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p>
-                {locale === "id"
-                  ? "Detail fasilitas dapat dikonfirmasi kepada Front Office."
-                  : "Amenity details can be confirmed with Front Office."}
-              </p>
-            )}
-          </div>
-          <button
-            className="button room-modal-cta"
-            onClick={onCheckAvailability}
-            type="button"
-          >
-            {locale === "id" ? "Cek ketersediaan" : "Check availability"}
-          </button>
-        </div>
-      </section>
-    </div>
-  );
-}
-
 export default function LandingPage({
   initialData,
 }: {
@@ -637,12 +474,25 @@ export default function LandingPage({
   const [selectedRoom, setSelectedRoom] = useState<LandingRoomType | null>(
     null,
   );
+  const closeRoom = useCallback(() => setSelectedRoom(null), []);
   const [menuTab, setMenuTab] = useState("");
   const [fullMenuOpen, setFullMenuOpen] = useState(false);
   const closeFullMenu = useCallback(() => setFullMenuOpen(false), []);
   const heroVideoRef = useRef<HTMLVideoElement>(null);
   const [heroVideoMuted, setHeroVideoMuted] = useState(true);
   const [heroVideoPlaying, setHeroVideoPlaying] = useState(true);
+  const [bookingFormVisible, setBookingFormVisible] = useState(false);
+
+  useEffect(() => {
+    const form = document.getElementById("availability");
+    if (!form || typeof IntersectionObserver !== "function") return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setBookingFormVisible(entry.intersectionRatio >= 0.4),
+      { rootMargin: "-72px 0px -80px 0px", threshold: 0.4 },
+    );
+    observer.observe(form);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     const isLocaleExplicit = window.localStorage.getItem(
@@ -721,8 +571,10 @@ export default function LandingPage({
     (total, category) => total + category.items.length,
     0,
   );
-  const menuHasMore = menuCategories.some(
-    (category) => category.items.length > MENU_PREVIEW_LIMIT,
+  const showFullMenu = menuCategories.some(
+    (category) =>
+      category.items.length > MENU_PREVIEW_LIMIT ||
+      category.items.some((item) => item.description),
   );
   const menuPrice = (amountIdr: number) =>
     formatMenuPrice(amountIdr, currency, data.menu?.displayRates ?? {}, locale) ??
@@ -1059,19 +911,10 @@ export default function LandingPage({
                     sizes="(max-width: 720px) 100vw, (max-width: 1100px) 50vw, 33vw"
                   />
                   <span className="image-note">{room.name}</span>
-                  <span className="room-arrow" aria-hidden="true">
-                    ↗
-                  </span>
                 </button>
                 <div className="room-body">
-                  <p className="room-meta">{landingRoomMeta(room, locale)}</p>
                   <h3>{room.name}</h3>
-                  <p>
-                    {room.description ||
-                      (locale === "id"
-                        ? "Ruang personal yang tenang untuk beristirahat nyaman selama berada di Surabaya."
-                        : "A calm, personal space for a comfortable and restful stay in Surabaya.")}
-                  </p>
+                  <p>{landingRoomDescription(room, locale)}</p>
                   <div className="room-footer">
                     <span>
                       {locale === "id"
@@ -1145,14 +988,16 @@ export default function LandingPage({
             setSelectedRoom(null);
             window.requestAnimationFrame(focusBookingSearch);
           }}
-          onClose={() => setSelectedRoom(null)}
+          onClose={closeRoom}
           room={selectedRoom}
         />
       ) : null}
 
       <section className="experience" id="experience">
         <div className="experience-copy">
-          <p className="eyebrow light">{landingValue(experience, "eyebrow")}</p>
+          <p className="eyebrow light">
+            {guestFacingText(landingValue(experience, "eyebrow"), locale)}
+          </p>
           <h2>
             <EditorialHeading
               text={landingValue(experience, "title")}
@@ -1291,10 +1136,11 @@ export default function LandingPage({
                   key={item.id}
                   locale={locale}
                   price={menuPrice}
+                  preview
                 />
               ))}
             </div>
-            {menuHasMore ? (
+            {showFullMenu ? (
               <button
                 className="menu-more"
                 onClick={() => setFullMenuOpen(true)}
@@ -1322,7 +1168,9 @@ export default function LandingPage({
       <section className="gallery-section section" id="gallery">
         <div className="section-heading compact">
           <div>
-            <p className="eyebrow">{landingValue(gallery, "eyebrow")}</p>
+            <p className="eyebrow">
+              {guestFacingText(landingValue(gallery, "eyebrow"), locale)}
+            </p>
             <h2>
               <EditorialHeading
                 text={landingValue(gallery, "title")}
@@ -1332,7 +1180,6 @@ export default function LandingPage({
             </h2>
           </div>
           <div className="gallery-section-actions">
-            <span className="quiet-note">Urban Tropical Retreat</span>
             <a className="gallery-view-all" href={`/gallery?locale=${locale}`}>
               {locale === "id" ? "Lihat semua galeri" : "Explore the gallery"}
               <span aria-hidden="true">↗</span>
@@ -1365,7 +1212,7 @@ export default function LandingPage({
             </div>
           ))}
           <blockquote>
-            {landingValue(gallery, "quote")}
+            {guestFacingText(landingValue(gallery, "quote"), locale)}
             <cite>KOOKA Residence Surabaya</cite>
           </blockquote>
         </div>
@@ -1430,7 +1277,9 @@ export default function LandingPage({
       </section>
 
       <section className="final-cta">
-        <p className="eyebrow light">{landingValue(cta, "eyebrow")}</p>
+        <p className="eyebrow light">
+          {guestFacingText(landingValue(cta, "eyebrow"), locale)}
+        </p>
         <h2>{landingValue(cta, "title")}</h2>
         <p>{landingValue(cta, "body")}</p>
         <a
@@ -1481,12 +1330,13 @@ export default function LandingPage({
           <span>{publicAddress(data.property.address)}</span>
         </div>
         <p className="footer-bottom">
-          © 2026 KOOKA Residence. Urban Tropical Retreat in Surabaya.
+          © 2026 KOOKA Residence Surabaya.
         </p>
       </footer>
 
       <a
         className="mobile-booking"
+        hidden={bookingFormVisible}
         href="#availability"
         onClick={goToBookingSearch}
       >
@@ -1496,17 +1346,31 @@ export default function LandingPage({
         <strong>→</strong>
       </a>
 
-      <a
-        className="whatsapp-float"
-        href={whatsappHref(locale)}
-        target="_blank"
-        rel="noreferrer"
-        aria-label={locale === "id" ? "Chat via WhatsApp" : "Chat via WhatsApp"}
-      >
-        <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false">
-          <path d="M16.01 3C9.38 3 4 8.34 4 14.92c0 2.36.64 4.56 1.85 6.48L4 29l7.8-2.05a12.9 12.9 0 0 0 4.21.71h.01c6.63 0 12.01-5.34 12.01-11.92C28.03 8.34 22.65 3 16.01 3Zm0 21.79h-.01a9.9 9.9 0 0 1-5.05-1.39l-.36-.21-4.63 1.21 1.24-4.5-.24-.37a9.78 9.78 0 0 1-1.53-5.21c0-5.42 4.42-9.83 9.87-9.83 2.64 0 5.11 1.03 6.98 2.88a9.75 9.75 0 0 1 2.89 6.95c0 5.42-4.42 9.83-9.87 9.83Zm5.4-7.36c-.3-.15-1.75-.86-2.02-.96-.27-.1-.47-.15-.66.15-.2.3-.76.96-.93 1.16-.17.2-.34.22-.64.07-.3-.15-1.24-.46-2.36-1.46-.87-.78-1.46-1.74-1.63-2.04-.17-.3-.02-.46.13-.61.13-.13.3-.34.44-.51.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.07-.15-.66-1.6-.91-2.2-.24-.57-.48-.5-.66-.5-.17 0-.37-.02-.56-.02-.2 0-.52.07-.79.37-.27.3-1.04 1.02-1.04 2.48s1.07 2.88 1.22 3.08c.15.2 2.1 3.21 5.09 4.5.71.31 1.27.49 1.7.63.71.23 1.36.19 1.87.12.57-.09 1.75-.71 2-1.4.25-.69.25-1.28.17-1.4-.07-.13-.27-.2-.56-.35Z" />
-        </svg>
-      </a>
+      <div className="whatsapp-dock">
+        <PublicWhatsAppLink
+          className="whatsapp-event-link"
+          icon={false}
+          message={EVENT_WHATSAPP_MESSAGE[locale]}
+        >
+          <strong>
+            {locale === "id"
+              ? "Acara Privat & Permintaan khusus"
+              : "Private events & special requests"}
+          </strong>
+          <span className="whatsapp-event-caption">
+            {locale === "id" ? "Tanya Lewat WhatsApp" : "Ask on WhatsApp"}
+          </span>
+        </PublicWhatsAppLink>
+        <PublicWhatsAppLink
+          className="whatsapp-float"
+          label={
+            locale === "id"
+              ? "Tanya ketersediaan kamar lewat WhatsApp"
+              : "Ask about room availability on WhatsApp"
+          }
+          message={WHATSAPP_MESSAGE[locale]}
+        />
+      </div>
     </main>
   );
 }

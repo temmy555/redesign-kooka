@@ -7,7 +7,10 @@ import {
   recordAttendance,
 } from "../../../../src/modules/attendance/attendance-service";
 import { createExcelWorkbook } from "../../../../src/platform/excel-workbook";
-import { AuthorizationError } from "../../../../src/platform/authorization";
+import {
+  AuthorizationError,
+  requirePermission,
+} from "../../../../src/platform/authorization";
 import { AppError, toErrorResponse } from "../../../../src/platform/errors";
 import {
   noopMalwareScanner,
@@ -184,6 +187,7 @@ export async function POST(request: Request) {
     const session = await requireCurrentSession();
     actorUserId = session.user.id;
     const propertyId = await getActivePropertyId();
+    await requirePermission(session, propertyId, "attendance.self.view");
     const idempotencyKey = request.headers.get("idempotency-key")?.trim();
     if (!idempotencyKey || idempotencyKey.length > 160)
       throw new AppError(

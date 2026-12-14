@@ -707,7 +707,17 @@ export function createOutboxHandlers(environment, pool) {
           ? payload.html
           : `<p>${escapeHtml(text).replaceAll("\n", "<br>")}</p>`;
       const state = await pool.query(
-        "select status from notification_messages where id = $1",
+        customerEmailType === "BOOKING_CREATED"
+          ? `select n.status, coalesce(
+               r.source = 'ONLINE' and (
+                 (r.status = 'ON_HOLD' and r.payment_deadline_at > now())
+                 or (r.status = 'CONFIRMED' and r.payment_deadline_at is null
+                     and r.required_payment_idr = 0)
+               ), false) as booking_email_relevant
+             from notification_messages n
+             left join reservations r on r.id = n.reservation_id
+             where n.id = $1`
+          : "select status from notification_messages where id = $1",
         [messageId],
       );
       if (state.rows[0]?.status === "CANCELLED") {
@@ -716,17 +726,22 @@ export function createOutboxHandlers(environment, pool) {
       if (state.rows[0]?.status === "SENT") {
         return { skipped: "already-sent" };
       }
-      if (
-        !["PAYMENT_RECORDED", "BOOKING_CONFIRMED"].includes(customerEmailType)
-      ) {
+      const suppressionReason = !["BOOKING_CREATED", "BOOKING_CONFIRMED"].includes(customerEmailType)
+        ? "customer-email-policy"
+        : customerEmailType === "BOOKING_CREATED" && !state.rows[0]?.booking_email_relevant
+          ? "booking-state-changed"
+          : null;
+      if (suppressionReason) {
         await pool.query(
           `update notification_messages
-           set status = 'CANCELLED', last_error = 'Suppressed by customer email policy',
+           set status = 'CANCELLED', last_error = $2,
                updated_at = now(), version = version + 1
            where id = $1 and status = 'QUEUED'`,
-          [messageId],
+          [messageId, suppressionReason === "booking-state-changed"
+            ? "Booking payment instructions are no longer current"
+            : "Suppressed by customer email policy"],
         );
-        return { skipped: "customer-email-policy" };
+        return { skipped: suppressionReason };
       }
       const info = await transporter.sendMail({
         messageId: stableMessageId(event, environment.APP_URL),

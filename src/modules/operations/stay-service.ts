@@ -1,15 +1,18 @@
 import "server-only";
 
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 
 import {
+  bookingVoucherRedemptions,
   checkinCaptureItems,
   checkinRegistrations,
-  cleaningTasks,
   departureClearances,
   folios,
   folioStatusEvents,
   guestIdentityDetails,
+  inventoryClaimEvents,
+  inventoryClaims,
+  inventoryDays,
   reservationGuests,
   reservationRooms,
   reservations,
@@ -23,6 +26,7 @@ import {
 } from "../../db/schema";
 import { recordAuditEvent } from "../../platform/audit";
 import { requirePermission } from "../../platform/authorization";
+import { toJakartaDateString } from "../../platform/clock";
 import { encryptSensitiveValue } from "../../platform/encryption";
 import { AppError } from "../../platform/errors";
 import { withIdempotency } from "../../platform/idempotency";
@@ -109,6 +113,10 @@ export async function transitionStay(params: {
           reservationRoomId: roomStays.reservationRoomId,
           reservationId: reservationRooms.reservationId,
           reservationStatus: reservations.status,
+          hasVoucher: sql<boolean>`exists (
+            select 1 from ${bookingVoucherRedemptions}
+             where ${bookingVoucherRedemptions.reservationId} = ${reservations.id}
+          )`,
         })
         .from(roomStays)
         .innerJoin(
@@ -134,7 +142,6 @@ export async function transitionStay(params: {
           id: roomAssignments.id,
           roomUnitId: roomAssignments.roomUnitId,
           effectiveFrom: roomAssignments.effectiveFrom,
-          housekeepingStatus: roomUnitStates.housekeepingStatus,
           serviceabilityStatus: roomUnitStates.serviceabilityStatus,
           occupancyStatus: roomUnitStates.occupancyStatus,
         })
@@ -195,25 +202,25 @@ export async function transitionStay(params: {
       const toStatus = TO_STATUS[params.action];
       assertStayTransition(current.status as StayStatus, toStatus);
       if (params.action === "CHECK_IN") {
+        if (current.hasVoucher && current.reservationStatus !== "CONFIRMED") {
+          throw new AppError("CONFLICT", "Konfirmasi booking voucher sebelum check-in.");
+        }
         if (!assignment)
           throw new AppError(
             "CONFLICT",
             "Assign a physical room before check-in",
           );
-        // A readiness override covers housekeeping, never a room that still
-        // has a guest in it: the previous stay must check out first.
+        // A readiness override never permits check-in while another guest is in the room.
         if (assignment.occupancyStatus === "OCCUPIED")
           throw new AppError(
             "CONFLICT",
             "Kamar ini masih ditempati tamu sebelumnya. Lakukan checkout tamu tersebut terlebih dahulu atau pindahkan booking ke kamar lain.",
           );
-        const ready =
-          assignment.serviceabilityStatus === "IN_SERVICE" &&
-          assignment.housekeepingStatus === "INSPECTED";
+        const ready = assignment.serviceabilityStatus === "IN_SERVICE";
         if (!ready && !params.overrideReadiness) {
           throw new AppError(
             "CONFLICT",
-            "Room must be in service and inspected before check-in",
+            "Room must be in service before check-in",
           );
         }
         if (!ready && params.reason.trim().length < 5) {
@@ -364,18 +371,6 @@ export async function transitionStay(params: {
             },
           });
         if (assignment) {
-          await tx.insert(cleaningTasks).values({
-            propertyId: params.propertyId,
-            roomUnitId: assignment.roomUnitId,
-            roomStayId: params.roomStayId,
-            taskType: "CHECKOUT",
-            priority: "HIGH",
-            status: "REQUESTED",
-            requestedEntryPermission: "GRANTED",
-            notes: "Automatically created at checkout",
-            createdByUserId: params.session.user.id,
-            updatedByUserId: params.session.user.id,
-          });
           await tx
             .update(roomAssignments)
             .set({
@@ -388,12 +383,49 @@ export async function transitionStay(params: {
             .update(roomUnitStates)
             .set({
               occupancyStatus: "VACANT",
-              housekeepingStatus: "DIRTY",
+              housekeepingStatus: "INSPECTED",
               changedAt: now,
               updatedByUserId: params.session.user.id,
             })
             .where(eq(roomUnitStates.roomUnitId, assignment.roomUnitId));
           await releaseAssignmentInventory(tx, assignment.id, now);
+        }
+        // Release sellable nights on an early departure without touching past nights
+        // or other rooms on the same reservation.
+        const releasedClaims = await tx
+          .update(inventoryClaims)
+          .set({
+            claimStatus: "RELEASED",
+            releasedAt: now,
+            updatedAt: now,
+            updatedByUserId: params.session.user.id,
+          })
+          .where(
+            and(
+              eq(inventoryClaims.reservationRoomId, current.reservationRoomId),
+              eq(inventoryClaims.claimStatus, "ACTIVE"),
+              eq(inventoryClaims.sourceType, "RESERVATION"),
+              inArray(
+                inventoryClaims.inventoryDayId,
+                tx
+                  .select({ id: inventoryDays.id })
+                  .from(inventoryDays)
+                  .where(gte(inventoryDays.stayDate, toJakartaDateString(now))),
+              ),
+            ),
+          )
+          .returning({ id: inventoryClaims.id });
+        if (releasedClaims.length) {
+          await tx.insert(inventoryClaimEvents).values(
+            releasedClaims.map(({ id }) => ({
+              inventoryClaimId: id,
+              action: "RELEASE_AFTER_CHECKOUT",
+              fromStatus: "ACTIVE",
+              toStatus: "RELEASED",
+              reason: params.reason,
+              createdByUserId: params.session.user.id,
+            })),
+          );
         }
         await tx
           .update(reservationRooms)

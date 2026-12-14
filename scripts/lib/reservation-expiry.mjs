@@ -124,8 +124,7 @@ export async function reconcileExpiredReservationHolds(
       `select r.*, f.id as folio_id
        from reservations r
        join folios f on f.reservation_id = r.id
-       where r.source = 'ONLINE'
-         and r.status = 'ON_HOLD'
+       where r.status = 'ON_HOLD'
          and r.payment_deadline_at is not null
          and r.payment_deadline_at <= $1
          and not exists (

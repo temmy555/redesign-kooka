@@ -30,6 +30,9 @@ import {
   stableRequestHash,
 } from "./domain";
 import { resolveDisplayEstimate, resolveNightPrice } from "./pricing";
+import { allocateVoucherDiscount } from "./voucher-discount";
+import { requireAvailableVoucher } from "./vouchers";
+import { requireOnlineBooking } from "./online-booking";
 
 const QUOTE_VALIDITY_MS = 15 * 60 * 1000;
 const MAX_ROOMS_PER_BOOKING = 15;
@@ -52,6 +55,7 @@ type ExtraBedPriceSnapshot =
 
 type PricedNight = Awaited<ReturnType<typeof resolveNightPrice>> & {
   extraBedSnapshot: ExtraBedPriceSnapshot;
+  discountIdr: number;
 };
 
 export async function createBookingQuote(params: {
@@ -106,6 +110,8 @@ export async function createBookingQuote(params: {
       ttlMs: 60 * 60 * 1000,
     },
     async (tx) => {
+      const limitOnline = source === "ONLINE" &&
+        (await requireOnlineBooking(params.propertyId, tx)).limitToOne;
       const now = new Date();
       const expiresAt = new Date(now.getTime() + QUOTE_VALIDITY_MS);
       const roomTypeIds = [
@@ -173,7 +179,7 @@ export async function createBookingQuote(params: {
         params.propertyId,
         roomTypeIds,
         stayDates,
-        { lock: true, now },
+        { lock: true, now, limitOnline },
       );
       const quantities = new Map<string, number>();
       for (const room of input.rooms) {
@@ -381,6 +387,7 @@ export async function createBookingQuote(params: {
               : null;
           nights.push({
             ...roomNight,
+            discountIdr: 0,
             taxIdr: roomNight.taxIdr + (extraBedAmounts?.taxIdr ?? 0),
             serviceChargeIdr:
               roomNight.serviceChargeIdr +
@@ -411,6 +418,49 @@ export async function createBookingQuote(params: {
           nights,
           totalIdr: nights.reduce((total, night) => total + night.totalIdr, 0),
         });
+      }
+      const voucher = input.voucherCode
+        ? await requireAvailableVoucher(
+            tx,
+            params.propertyId,
+            { code: input.voucherCode },
+            input.language,
+          )
+        : null;
+      let voucherDiscountIdr = 0;
+      if (voucher) {
+        const allNights = pricedRooms.flatMap((room) => room.nights);
+        const discount = allocateVoucherDiscount(
+          voucher,
+          allNights.map((night) => {
+            const extra = night.extraBedSnapshot;
+            const extraNet = extra
+              ? extra.totalIdr - extra.taxIdr - extra.serviceChargeIdr
+              : 0;
+            return Math.max(
+              0,
+              night.totalIdr - night.taxIdr - night.serviceChargeIdr - extraNet,
+            );
+          }),
+        );
+        if (!discount.total)
+          throw new AppError(
+            "CONFLICT",
+            input.language === "id"
+              ? "Voucher ini tidak menghasilkan potongan untuk booking ini."
+              : "This code does not provide a discount for this booking.",
+          );
+        voucherDiscountIdr = discount.total;
+        for (const [index, night] of allNights.entries()) {
+          night.discountIdr = discount.nights[index]!;
+          night.totalIdr -= night.discountIdr;
+        }
+        for (const room of pricedRooms) {
+          room.totalIdr = room.nights.reduce(
+            (total, night) => total + night.totalIdr,
+            0,
+          );
+        }
       }
       const totalIdr = pricedRooms.reduce(
         (total, room) => total + room.totalIdr,
@@ -451,6 +501,12 @@ export async function createBookingQuote(params: {
           exchangeRateSnapshotId: display.exchangeRateSnapshotId,
           totalIdr: String(totalIdr),
           displayTotal: String(display.displayTotal),
+          ...(voucher
+            ? {
+                voucherId: voucher.id,
+                voucherDiscountIdr: String(voucherDiscountIdr),
+              }
+            : {}),
           expiresAt,
         })
         .returning({ id: bookingQuotes.id });
@@ -481,7 +537,7 @@ export async function createBookingQuote(params: {
             stayDate: stayDates[nightIndex]!,
             rateRuleId: night.rateRuleId,
             roomRateIdr: String(night.roomRateIdr),
-            discountIdr: "0",
+            discountIdr: String(night.discountIdr),
             taxIdr: String(night.taxIdr),
             serviceChargeIdr: String(night.serviceChargeIdr),
             totalIdr: String(night.totalIdr),
@@ -494,6 +550,7 @@ export async function createBookingQuote(params: {
               roomTotalIdr:
                 night.totalIdr - (night.extraBedSnapshot?.totalIdr ?? 0),
               extraBed: night.extraBedSnapshot,
+              ...(voucher ? { voucherCode: voucher.code } : {}),
               resolvedAt: now.toISOString(),
             },
           })),
@@ -520,7 +577,15 @@ export async function createBookingQuote(params: {
         resultId: quote.id,
         response: {
           quoteId: quote.id,
-          netAmountIdr,
+          netAmountIdr: netAmountIdr + voucherDiscountIdr,
+          ...(voucher
+            ? {
+                voucher: {
+                  code: voucher.code,
+                  discountIdr: voucherDiscountIdr,
+                },
+              }
+            : {}),
           serviceChargeIdr,
           taxIdr,
           totalIdr,

@@ -113,7 +113,7 @@ describe("manual booking payment service", () => {
     expect(mocks.withIdempotency).not.toHaveBeenCalled();
   });
 
-  it("records payment evidence and queues the review notification", async () => {
+  it("records payment evidence without queuing a review email", async () => {
     mocks.select
       .mockReturnValueOnce(chain([reservation]))
       .mockReturnValueOnce(chain([{ method: "BANK_TRANSFER" }]))
@@ -145,7 +145,7 @@ describe("manual booking payment service", () => {
       paymentId: U3,
       status: "PENDING_VERIFICATION",
     });
-    expect(mocks.enqueueOutboxEvent).toHaveBeenCalledOnce();
+    expect(mocks.enqueueOutboxEvent).not.toHaveBeenCalled();
     expect(mocks.recordAuditEvent).toHaveBeenCalledOnce();
   });
 
@@ -252,9 +252,9 @@ describe("manual booking payment service", () => {
 
   it("verifies full online payment, confirms booking, and commits inventory", async () => {
     mocks.select
+      .mockReturnValueOnce(chain([{ reservation }]))
       .mockReturnValueOnce(chain([payment]))
       .mockReturnValueOnce(chain([{ id: U4, reservationId: U2 }]))
-      .mockReturnValueOnce(chain([reservation]))
       .mockReturnValueOnce(chain([{ amountIdr: "500000" }]))
       .mockReturnValueOnce(chain());
     mocks.insert
@@ -279,14 +279,25 @@ describe("manual booking payment service", () => {
     });
 
     expect(result).toEqual({ paymentId: U3, status: "VERIFIED" });
+    expect(mocks.enqueueOutboxEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        topic: "notification.email",
+        payload: expect.objectContaining({
+          customerEmailType: "BOOKING_CONFIRMED",
+        }),
+      }),
+      expect.anything(),
+    );
     expect(mocks.recordAuditEvent).toHaveBeenCalledOnce();
   });
 
   it("rejects a pending payment and notifies the guest", async () => {
     mocks.select
+      .mockReturnValueOnce(
+        chain([{ reservation: { ...reservation, status: "CONFIRMED" } }]),
+      )
       .mockReturnValueOnce(chain([payment]))
-      .mockReturnValueOnce(chain([{ id: U4, reservationId: U2 }]))
-      .mockReturnValueOnce(chain([{ ...reservation, status: "CONFIRMED" }]));
+      .mockReturnValueOnce(chain([{ id: U4, reservationId: U2 }]));
     mocks.insert
       .mockReturnValueOnce(chain())
       .mockReturnValueOnce(chain([{ id: U2 }]));
@@ -305,10 +316,12 @@ describe("manual booking payment service", () => {
   it("voids verified payment, reverses its folio entry, and reopens payment hold", async () => {
     mocks.select
       .mockReturnValueOnce(
+        chain([{ reservation: { ...reservation, status: "CONFIRMED" } }]),
+      )
+      .mockReturnValueOnce(
         chain([{ ...payment, status: "VERIFIED", folioEntryId: U1 }]),
       )
       .mockReturnValueOnce(chain([{ id: U4, reservationId: U2 }]))
-      .mockReturnValueOnce(chain([{ ...reservation, status: "CONFIRMED" }]))
       .mockReturnValueOnce(chain([]));
     mocks.insert
       .mockReturnValueOnce(chain())
@@ -351,17 +364,19 @@ describe("manual booking payment service", () => {
 
   it("verifies a partial payment while keeping the booking on hold", async () => {
     mocks.select
-      .mockReturnValueOnce(chain([payment]))
-      .mockReturnValueOnce(chain([{ id: U4, reservationId: U2 }]))
       .mockReturnValueOnce(
         chain([
           {
-            ...reservation,
-            language: "en",
-            requiredPaymentIdr: "1000000",
+            reservation: {
+              ...reservation,
+              language: "en",
+              requiredPaymentIdr: "1000000",
+            },
           },
         ]),
       )
+      .mockReturnValueOnce(chain([payment]))
+      .mockReturnValueOnce(chain([{ id: U4, reservationId: U2 }]))
       .mockReturnValueOnce(chain([{ amountIdr: "500000" }]));
     mocks.insert
       .mockReturnValueOnce(chain([{ id: U1 }]))
@@ -382,16 +397,18 @@ describe("manual booking payment service", () => {
 
   it("expires an overdue hold when its payment proof is rejected", async () => {
     mocks.select
-      .mockReturnValueOnce(chain([payment]))
-      .mockReturnValueOnce(chain([{ id: U4, reservationId: U2 }]))
       .mockReturnValueOnce(
         chain([
           {
-            ...reservation,
-            paymentDeadlineAt: new Date("2020-01-01T00:00:00.000Z"),
+            reservation: {
+              ...reservation,
+              paymentDeadlineAt: new Date("2020-01-01T00:00:00.000Z"),
+            },
           },
         ]),
-      );
+      )
+      .mockReturnValueOnce(chain([payment]))
+      .mockReturnValueOnce(chain([{ id: U4, reservationId: U2 }]));
     mocks.update
       .mockReturnValueOnce(chain())
       .mockReturnValueOnce(chain())
@@ -415,17 +432,19 @@ describe("manual booking payment service", () => {
 
   it("voids a pending manual payment without reversing a folio credit", async () => {
     mocks.select
-      .mockReturnValueOnce(chain([payment]))
-      .mockReturnValueOnce(chain([{ id: U4, reservationId: U2 }]))
       .mockReturnValueOnce(
         chain([
           {
-            ...reservation,
-            source: "ADMIN_MANUAL",
-            status: "CONFIRMED",
+            reservation: {
+              ...reservation,
+              source: "ADMIN_MANUAL",
+              status: "CONFIRMED",
+            },
           },
         ]),
       )
+      .mockReturnValueOnce(chain([payment]))
+      .mockReturnValueOnce(chain([{ id: U4, reservationId: U2 }]))
       .mockReturnValueOnce(chain([]));
     mocks.insert
       .mockReturnValueOnce(chain())

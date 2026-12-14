@@ -851,33 +851,15 @@ h3 {
   content: "";
 }
 
-.image-note,
-.room-arrow {
+.image-note {
   position: absolute;
   z-index: 2;
-  color: white;
-}
-
-.image-note {
   bottom: 20px;
   left: 20px;
+  color: white;
   font-size: 9px;
   letter-spacing: 0.13em;
   text-transform: uppercase;
-}
-
-.room-arrow {
-  right: 18px;
-  bottom: 18px;
-  display: grid;
-  width: 42px;
-  height: 42px;
-  place-items: center;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.92);
-  color: var(--forest-deep);
-  font-family: var(--serif);
-  font-size: 18px;
 }
 
 .room-body {
@@ -890,8 +872,8 @@ h3 {
 .room-meta {
   min-height: 24px;
   margin-bottom: 12px;
-  color: var(--clay);
-  font-size: 8px;
+  color: #91472f;
+  font-size: 11px;
   font-weight: 750;
   letter-spacing: 0.09em;
   line-height: 1.5;
@@ -928,9 +910,9 @@ h3 {
 .room-footer small {
   display: block;
   margin-top: 5px;
-  color: rgba(24, 55, 47, 0.55);
+  color: rgba(24, 55, 47, 0.72);
   font-family: var(--sans);
-  font-size: 8px;
+  font-size: 11px;
   line-height: 1.45;
 }
 
@@ -1234,7 +1216,7 @@ h3 {
 .menu-section {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  align-items: center;
+  align-items: start;
   gap: clamp(56px, 9vw, 140px);
   background: var(--sand);
 }
@@ -1333,6 +1315,13 @@ h3 {
   font-family: var(--serif);
   font-size: 12px;
   line-height: 1.4;
+}
+
+.menu-preview-description {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .menu-list-item > i {
@@ -2544,16 +2533,71 @@ footer > div strong {
   display: none;
 }
 
-.whatsapp-float {
+.whatsapp-dock {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
+  inset-inline-end: max(24px, env(safe-area-inset-right));
+  bottom: calc(22px + env(safe-area-inset-bottom));
   z-index: 70;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.whatsapp-event-link {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  min-height: 44px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 6px 22px rgba(8, 35, 29, 0.24);
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.whatsapp-event-link::after {
+  position: absolute;
+  right: 20px;
+  bottom: -5px;
+  width: 9px;
+  height: 9px;
+  border: solid var(--line);
+  border-width: 0 1px 1px 0;
+  background: var(--paper);
+  content: "";
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.whatsapp-event-caption {
+  color: #42594e;
+  font-size: 12px;
+}
+
+.whatsapp-event-link:hover .whatsapp-event-caption {
+  text-decoration: underline;
+}
+
+.whatsapp-event-link:focus-visible {
+  outline: 2px solid var(--forest);
+  outline-offset: 3px;
+}
+
+.whatsapp-float {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 56px;
-  height: 56px;
+  width: 50px;
+  height: 50px;
   border-radius: 50%;
   background: #25d366;
   box-shadow: 0 14px 30px rgba(8, 35, 29, 0.32);
@@ -2796,7 +2840,7 @@ footer > div strong {
   }
 
   .hero-visual {
-    min-height: 52svh;
+    min-height: clamp(228px, 37svh, 330px);
   }
 
   .hero-media-footer {
@@ -2810,7 +2854,13 @@ footer > div strong {
   }
 
   .hero-copy {
-    padding: 58px 22px 340px;
+    padding: 28px 22px 22px;
+  }
+
+  .hero h1 {
+    margin-bottom: 16px;
+    font-size: clamp(38px, 11vw, 60px);
+    line-height: 0.98;
   }
 
   .hero-links {
@@ -2819,10 +2869,11 @@ footer > div strong {
   }
 
   .availability {
-    right: 18px;
-    bottom: 150px;
-    left: 18px;
+    position: relative;
+    inset: auto;
+    margin: 0 18px 24px;
     grid-template-columns: 1fr 1fr;
+    transform: none;
   }
 
   .availability label {
@@ -2953,7 +3004,7 @@ footer > div strong {
 
   footer {
     grid-template-columns: 1fr 1fr;
-    padding: 58px 22px 100px;
+    padding: 58px 22px calc(144px + env(safe-area-inset-bottom));
   }
 
   .footer-brand,
@@ -2965,24 +3016,17 @@ footer > div strong {
     grid-column: 1 / -1;
   }
 
-  .whatsapp-float {
-    right: 14px;
-    bottom: 86px;
-    width: 50px;
-    height: 50px;
-  }
-
-  .whatsapp-float svg {
-    width: 26px;
-    height: 26px;
+  .whatsapp-dock {
+    inset-inline-end: max(12px, env(safe-area-inset-right));
+    bottom: calc(80px + env(safe-area-inset-bottom));
   }
 
   .mobile-booking {
     position: fixed;
     z-index: 60;
-    right: 12px;
-    bottom: 12px;
-    left: 12px;
+    right: max(12px, env(safe-area-inset-right));
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    left: max(12px, env(safe-area-inset-left));
     display: flex;
     min-height: 58px;
     align-items: center;
@@ -2995,6 +3039,52 @@ footer > div strong {
     font-weight: 750;
     letter-spacing: 0.09em;
     text-transform: uppercase;
+  }
+
+  .mobile-booking[hidden] {
+    display: none;
+  }
+
+  .mobile-booking[hidden] + .whatsapp-dock {
+    bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 490px) {
+  .whatsapp-dock {
+    inset-inline-start: max(12px, env(safe-area-inset-left));
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .whatsapp-event-link {
+    flex: 1;
+    min-width: 0;
+    padding: 8px 10px;
+    font-size: 12px;
+    white-space: normal;
+  }
+
+  .whatsapp-event-link::after {
+    top: 50%;
+    right: -5px;
+    bottom: auto;
+    border-width: 1px 1px 0 0;
+    transform: translateY(-50%) rotate(45deg);
+  }
+
+  .whatsapp-event-caption {
+    display: none;
+  }
+
+  .whatsapp-float {
+    width: 44px;
+    height: 44px;
+  }
+
+  .whatsapp-float svg {
+    width: 26px;
+    height: 26px;
   }
 }
 
@@ -3528,6 +3618,20 @@ footer > div strong {
   line-height: 1.6;
 }
 
+.booking-pause-notice {
+  display: grid;
+  max-width: 1240px;
+  gap: 4px;
+  margin: clamp(24px, 2.5vw, 36px) auto 18px;
+  padding: 14px 18px;
+  border: 1px solid rgba(23, 53, 45, 0.18);
+  border-inline-start: 3px solid var(--forest);
+  background: var(--paper);
+  color: var(--forest);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
 .booking-search-panel {
   display: grid;
   max-width: 1240px;
@@ -3691,7 +3795,16 @@ footer > div strong {
   position: relative;
   min-height: 320px;
   overflow: hidden;
+  padding: 0;
+  border: 0;
   background: var(--sage);
+  cursor: pointer;
+  text-align: start;
+}
+
+.availability-card-image:focus-visible {
+  outline: 3px solid var(--clay);
+  outline-offset: 3px;
 }
 
 .availability-card-image::after {
@@ -3721,6 +3834,19 @@ footer > div strong {
   font-weight: 750;
   letter-spacing: 0.14em;
   text-transform: uppercase;
+}
+
+.availability-card-image .availability-photo-label {
+  top: 16px;
+  right: 16px;
+  bottom: auto;
+  left: auto;
+  padding: 8px 11px;
+  border-radius: 999px;
+  background: rgba(8, 35, 29, 0.8);
+  font-size: 11px;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 .availability-card-copy {
@@ -3934,6 +4060,36 @@ footer > div strong {
 .guest-checkout-summary dl {
   margin: 42px 0;
   border-top: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.guest-special-request {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  width: fit-content;
+  margin: -18px 0 14px;
+  color: white;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+
+.guest-special-request svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+}
+
+.guest-special-request:hover {
+  color: var(--cream);
+}
+
+.guest-special-request:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 4px;
 }
 
 .guest-selection-edit {
@@ -5383,4 +5539,26 @@ footer > div strong {
     width: 100%;
     max-width: 260px;
   }
+}
+
+.booking-voucher-form {
+  display: grid;
+  gap: 8px;
+  margin-block: 18px;
+}
+
+.booking-voucher-form > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.booking-voucher-form input {
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid #687c73;
+  background: #fffdf8;
+  color: #153d34;
+  font-size: 16px;
 }

@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  recordAndVerifyPayment,
   recordPaymentForReview,
   reviewPayment,
   voidPayment,
@@ -25,7 +26,7 @@ export const runtime = "nodejs";
 
 const schema = z.discriminatedUnion("action", [
   z.object({
-    action: z.literal("RECORD_FOR_REVIEW"),
+    action: z.enum(["RECORD_FOR_REVIEW", "RECORD_AND_VERIFY"]),
     reservationId: z.string().uuid(),
     amountIdr: z.number().int().positive(),
     method: z.enum([
@@ -171,9 +172,12 @@ export async function POST(request: Request) {
       );
     }
     const body = schema.parse(await request.json());
-    if (body.action === "RECORD_FOR_REVIEW") {
+    if ("reservationId" in body) {
+      const record = body.action === "RECORD_AND_VERIFY"
+        ? recordAndVerifyPayment
+        : recordPaymentForReview;
       return NextResponse.json(
-        await recordPaymentForReview({
+        await record({
           propertyId,
           session,
           idempotencyKey,

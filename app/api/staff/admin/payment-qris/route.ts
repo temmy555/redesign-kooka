@@ -24,7 +24,6 @@ export async function POST(request: Request) {
         session,
         propertyId,
         originalName: file.name,
-        mimeType: file.type,
         bytes: Buffer.from(await file.arrayBuffer()),
       }),
       { status: 201 },

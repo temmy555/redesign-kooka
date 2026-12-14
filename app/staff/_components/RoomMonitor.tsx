@@ -34,16 +34,12 @@ export interface RoomBoardData {
   rooms: RoomMonitorRoom[];
 }
 
-type RoomFilter = "ALL" | "OCCUPIED" | "READY" | "CLEANING" | "ATTENTION";
+type RoomFilter = "ALL" | "OCCUPIED" | "READY" | "ATTENTION";
 
 function roomCondition(room: RoomMonitorRoom) {
   if (room.serviceabilityStatus !== "IN_SERVICE") return "ATTENTION";
   if (room.occupancyStatus === "OCCUPIED") return "OCCUPIED";
-  if (["DIRTY", "CLEANING"].includes(room.housekeepingStatus))
-    return "CLEANING";
-  if (["CLEANED", "INSPECTED"].includes(room.housekeepingStatus))
-    return "READY";
-  return "ATTENTION";
+  return room.occupancyStatus === "VACANT" ? "READY" : "ATTENTION";
 }
 
 export function filterRooms(rooms: RoomMonitorRoom[], filter: RoomFilter) {
@@ -52,21 +48,15 @@ export function filterRooms(rooms: RoomMonitorRoom[], filter: RoomFilter) {
     : rooms.filter((room) => roomCondition(room) === filter);
 }
 
-function conditionLabel(condition: RoomFilter, room: RoomMonitorRoom) {
+function conditionLabel(condition: ReturnType<typeof roomCondition>) {
   if (condition === "OCCUPIED") return "Terisi";
-  if (condition === "READY") return "Siap";
-  if (condition === "ATTENTION") return "Tidak aktif";
-  return room.housekeepingStatus === "DIRTY"
-    ? "Perlu dibersihkan"
-    : "Sedang dibersihkan";
+  return condition === "READY" ? "Siap" : "Tidak aktif";
 }
 
-function conditionDescription(condition: RoomFilter) {
+function conditionDescription(condition: ReturnType<typeof roomCondition>) {
   if (condition === "OCCUPIED") return "Kamar sedang digunakan tamu.";
   if (condition === "READY") return "Kamar siap menerima booking.";
-  if (condition === "ATTENTION")
-    return "Kamar tidak dijual sampai diaktifkan kembali.";
-  return "Selesaikan pembersihan agar kamar kembali siap.";
+  return "Kamar tidak dijual sampai diaktifkan kembali.";
 }
 
 function dayLabel(value: string | null | undefined) {
@@ -97,7 +87,6 @@ const filters: Array<{ code: RoomFilter; label: string }> = [
   { code: "ALL", label: "Semua" },
   { code: "OCCUPIED", label: "Terisi" },
   { code: "READY", label: "Siap" },
-  { code: "CLEANING", label: "Perlu dibersihkan" },
   { code: "ATTENTION", label: "Perlu perhatian" },
 ];
 
@@ -176,11 +165,7 @@ export default function RoomMonitor({
     second: "2-digit",
   }).format(new Date(data.generatedAt));
 
-  async function updateRoomStatus(
-    room: RoomMonitorRoom,
-    operation: "START_CLEANING" | "MARK_READY" | "RETURN_TO_SERVICE",
-    reason?: string,
-  ) {
+  async function updateRoomStatus(room: RoomMonitorRoom, reason: string) {
     setQuickBusyRoomId(room.roomUnitId);
     try {
       const response = await fetch("/api/staff/operations", {
@@ -192,7 +177,7 @@ export default function RoomMonitor({
         body: JSON.stringify({
           action: "QUICK_ROOM_STATUS",
           roomUnitId: room.roomUnitId,
-          operation,
+          operation: "RETURN_TO_SERVICE",
           reason,
         }),
       });
@@ -205,12 +190,7 @@ export default function RoomMonitor({
       setReturnReason("");
       setActionNotice({
         tone: "success",
-        message:
-          operation === "START_CLEANING"
-            ? `Kamar ${room.roomNumber} mulai dibersihkan.`
-            : operation === "MARK_READY"
-              ? `Kamar ${room.roomNumber} sekarang siap menerima tamu.`
-              : `Kamar ${room.roomNumber} sudah aktif kembali.`,
+        message: `Kamar ${room.roomNumber} sudah aktif kembali.`,
       });
       await refresh();
     } catch (actionError) {
@@ -266,9 +246,6 @@ export default function RoomMonitor({
         </span>
         <span>
           <strong>{counts.READY ?? 0}</strong> siap
-        </span>
-        <span>
-          <strong>{counts.CLEANING ?? 0}</strong> perlu dibersihkan
         </span>
         <span>
           <strong>{counts.ATTENTION ?? 0}</strong> perhatian
@@ -336,7 +313,7 @@ export default function RoomMonitor({
                     </span>
                   </div>
                   <span className={styles.statusPill}>
-                    {conditionLabel(condition, room)}
+                    {conditionLabel(condition)}
                   </span>
                 </div>
                 <div className={styles.roomBody}>
@@ -389,31 +366,16 @@ export default function RoomMonitor({
                   ) : null}
                   {canManageHousekeeping &&
                   room.occupancyStatus === "VACANT" &&
-                  condition !== "READY" ? (
+                  room.serviceabilityStatus !== "IN_SERVICE" ? (
                     <button
                       className={styles.roomQuickAction}
                       disabled={quickBusyRoomId === room.roomUnitId}
-                      onClick={() => {
-                        if (room.serviceabilityStatus !== "IN_SERVICE") {
-                          setReturnRoom(room);
-                          return;
-                        }
-                        void updateRoomStatus(
-                          room,
-                          room.housekeepingStatus === "DIRTY"
-                            ? "START_CLEANING"
-                            : "MARK_READY",
-                        );
-                      }}
+                      onClick={() => setReturnRoom(room)}
                       type="button"
                     >
                       {quickBusyRoomId === room.roomUnitId
                         ? "Memproses…"
-                        : room.serviceabilityStatus !== "IN_SERVICE"
-                          ? "Aktifkan kembali"
-                          : room.housekeepingStatus === "DIRTY"
-                            ? "Mulai bersihkan"
-                            : "Selesai & jadikan siap"}
+                        : "Aktifkan kembali"}
                     </button>
                   ) : null}
                 </div>
@@ -439,12 +401,7 @@ export default function RoomMonitor({
         }}
         onChange={setReturnReason}
         onConfirm={() => {
-          if (returnRoom)
-            void updateRoomStatus(
-              returnRoom,
-              "RETURN_TO_SERVICE",
-              returnReason,
-            );
+          if (returnRoom) void updateRoomStatus(returnRoom, returnReason);
         }}
         open={Boolean(returnRoom)}
         title={`Aktifkan kembali kamar ${returnRoom?.roomNumber ?? ""}?`}

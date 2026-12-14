@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { searchAvailability } from "../../../../src/modules/booking/availability";
+import { getOnlineBookingSettings } from "../../../../src/modules/booking/online-booking";
 import { AppError, toErrorResponse } from "../../../../src/platform/errors";
 import { getLogger } from "../../../../src/platform/logger";
 import { getActivePropertyId } from "../../../../src/platform/property";
@@ -22,8 +23,12 @@ export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
     const input = schema.parse(Object.fromEntries(url.searchParams));
+    const propertyId = await getActivePropertyId();
+    const { enabled, limitToOne } = await getOnlineBookingSettings(propertyId);
+    const availability = await searchAvailability(propertyId, input, enabled && limitToOne);
     return NextResponse.json(
-      await searchAvailability(await getActivePropertyId(), input),
+      { ...availability, bookingPaused: !enabled },
+      { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
     if (!(error instanceof AppError) && !(error instanceof z.ZodError)) {

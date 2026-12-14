@@ -25,10 +25,7 @@ import type {
 import type { PublicMenuCategory } from "../../../src/modules/content/contracts";
 import pos from "../fnb-pos.module.css";
 import FnbDialog from "./FnbDialog";
-import FnbOrderList, {
-  canPrintOrder,
-  idr,
-} from "./FnbOrderList";
+import FnbOrderList, { canPrintOrder, idr } from "./FnbOrderList";
 import FnbReceiptPrint from "./FnbReceiptPrint";
 import StaffNotice, { type StaffNoticeMessage } from "./StaffNotice";
 import { KookaSelect, MoneyInput } from "./FormControls";
@@ -364,7 +361,10 @@ export default function FnbActions({
     void run(async () => {
       const order = await saveDraft(customer);
       setDialog(null);
-      setSuccess({ tone: "success", message: `${order.orderCode} berhasil disimpan.` });
+      setSuccess({
+        tone: "success",
+        message: `${order.orderCode} berhasil disimpan.`,
+      });
       if (settlement === "STANDALONE" && order.orderTotalIdr > 0)
         router.push("/staff/fnb?view=orders&payment=UNPAID");
       else router.push("/staff/fnb?view=orders");
@@ -438,6 +438,7 @@ export default function FnbActions({
       const result = await send<{
         paidStandaloneRequiresRefund: boolean;
         returnedStockUnits?: number;
+        reversalIds?: string[];
       }>({
         action: "CANCEL_ORDER",
         foodOrderId: order.id,
@@ -448,6 +449,9 @@ export default function FnbActions({
         tone: "success",
         message: [
           `${order.orderCode} dibatalkan.`,
+          order.settlementRoute === "ROOM_CHARGE" && result.reversalIds?.length
+            ? "Tagihan kamar sudah dikoreksi."
+            : "",
           result.returnedStockUnits
             ? `${result.returnedStockUnits} unit dikembalikan ke stok.`
             : "",
@@ -463,7 +467,10 @@ export default function FnbActions({
   }
 
   return (
-    <div className={pos.workspace}>
+    <div
+      className={pos.workspace}
+      data-pos-register={view === "register" ? "" : undefined}
+    >
       <StaffNotice notice={success} onDismiss={() => setSuccess(null)} />
       <header className={pos.pageHeader}>
         <div className={pos.brand}>
@@ -627,141 +634,143 @@ export default function FnbActions({
               Catatan
             </button>
           </div>
-          {canManageCharge ? (
-            <div
-              aria-label="Jenis pembayaran"
-              className={pos.settlement}
-              role="group"
-            >
-              <button
-                aria-pressed={settlement === "STANDALONE"}
-                disabled={busy}
-                onClick={() => setSettlement("STANDALONE")}
-                type="button"
+          <div className={pos.cartBody}>
+            {canManageCharge ? (
+              <div
+                aria-label="Jenis pembayaran"
+                className={pos.settlement}
+                role="group"
               >
-                Bayar di kasir
-              </button>
-              <button
-                aria-pressed={settlement === "ROOM_CHARGE"}
-                disabled={busy}
-                onClick={() => setSettlement("ROOM_CHARGE")}
-                type="button"
-              >
-                Ke kamar
-              </button>
-            </div>
-          ) : null}
-          {settlement === "ROOM_CHARGE" ? (
-            <div className={pos.checkoutField}>
-              <span>Kamar / tamu</span>
-              <KookaSelect
-                ariaLabel="Kamar dan tamu"
-                disabled={busy || roomState !== "ready"}
-                emptyMessage="Tidak ada tamu dengan izin tagihan kamar."
-                onChange={setRoomStayId}
-                options={rooms.map((entry) => ({
-                  value: entry.roomStayId,
-                  label: `Kamar ${entry.roomNumber} — ${entry.leadGuestName}`,
-                }))}
-                placeholder={
-                  roomState === "idle"
-                    ? "Memuat kamar…"
-                    : "Pilih kamar dan tamu"
-                }
-                value={roomStayId}
-              />
-              {roomState === "error" ? (
                 <button
-                  className={pos.printButton}
-                  onClick={() => setRoomReload((count) => count + 1)}
+                  aria-pressed={settlement === "STANDALONE"}
+                  disabled={busy}
+                  onClick={() => setSettlement("STANDALONE")}
                   type="button"
                 >
-                  Muat ulang kamar
+                  Bayar di kasir
                 </button>
-              ) : null}
-            </div>
-          ) : null}
-          {items.length ? (
-            <ul className={pos.cartList}>
-              {items.map((line) => {
-                const item = menuById.get(line.menuItemId);
-                const name = item?.name ?? "Menu tidak tersedia";
-                const price = item?.estimatedTotalIdr ?? 0;
-                const quantity = quantities.get(line.menuItemId) ?? 0;
-                const stockAtLimit = Boolean(
-                  item?.stock && quantity >= item.stock.quantity,
-                );
-                return (
-                  <li className={pos.cartItem} key={line.lineId}>
-                    <div className={pos.cartItemHeading}>
-                      <strong>{name}</strong>
-                      <small>{idr(price)}</small>
-                    </div>
-                    <div className={pos.cartItemActions}>
-                      <div
-                        aria-label={`Jumlah ${name}`}
-                        className={pos.stepper}
-                        role="group"
-                      >
-                        <button
-                          aria-label={`Kurangi ${name}`}
-                          disabled={busy}
-                          onClick={() => changeQuantity(line.lineId, -1)}
-                          type="button"
-                        >
-                          −
-                        </button>
-                        <output>{line.quantity}</output>
-                        <button
-                          aria-label={`Tambah jumlah ${name}`}
-                          disabled={
-                            busy ||
-                            !item?.available ||
-                            line.quantity >= 100 ||
-                            stockAtLimit
-                          }
-                          onClick={() => changeQuantity(line.lineId, 1)}
-                          type="button"
-                        >
-                          +
-                        </button>
+                <button
+                  aria-pressed={settlement === "ROOM_CHARGE"}
+                  disabled={busy}
+                  onClick={() => setSettlement("ROOM_CHARGE")}
+                  type="button"
+                >
+                  Ke kamar
+                </button>
+              </div>
+            ) : null}
+            {settlement === "ROOM_CHARGE" ? (
+              <div className={pos.checkoutField}>
+                <span>Kamar / tamu</span>
+                <KookaSelect
+                  ariaLabel="Kamar dan tamu"
+                  disabled={busy || roomState !== "ready"}
+                  emptyMessage="Tidak ada tamu dengan izin tagihan kamar."
+                  onChange={setRoomStayId}
+                  options={rooms.map((entry) => ({
+                    value: entry.roomStayId,
+                    label: `Kamar ${entry.roomNumber} — ${entry.leadGuestName}`,
+                  }))}
+                  placeholder={
+                    roomState === "idle"
+                      ? "Memuat kamar…"
+                      : "Pilih kamar dan tamu"
+                  }
+                  value={roomStayId}
+                />
+                {roomState === "error" ? (
+                  <button
+                    className={pos.printButton}
+                    onClick={() => setRoomReload((count) => count + 1)}
+                    type="button"
+                  >
+                    Muat ulang kamar
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            {items.length ? (
+              <ul className={pos.cartList}>
+                {items.map((line) => {
+                  const item = menuById.get(line.menuItemId);
+                  const name = item?.name ?? "Menu tidak tersedia";
+                  const price = item?.estimatedTotalIdr ?? 0;
+                  const quantity = quantities.get(line.menuItemId) ?? 0;
+                  const stockAtLimit = Boolean(
+                    item?.stock && quantity >= item.stock.quantity,
+                  );
+                  return (
+                    <li className={pos.cartItem} key={line.lineId}>
+                      <div className={pos.cartItemHeading}>
+                        <strong>{name}</strong>
+                        <small>{idr(price)}</small>
                       </div>
-                      <strong>{idr(price * line.quantity)}</strong>
-                    </div>
-                    {item?.stock && quantity > item.stock.quantity ? (
-                      <small className={pos.cartStockWarning} role="status">
-                        {item.stock.quantity
-                          ? `Sisa ${item.stock.quantity} ${item.stock.unit}. Kurangi jumlah pesanan.`
-                          : "Stok habis. Hapus item dari pesanan."}
-                      </small>
-                    ) : null}
-                    <details className={pos.notes}>
-                      <summary>{line.notes || "Catatan item"}</summary>
-                      <input
-                        aria-label={`Catatan ${name}`}
-                        disabled={busy}
-                        maxLength={500}
-                        value={line.notes}
-                        onChange={(event) => {
-                          const notes = event.target.value;
-                          setItems((current) =>
-                            current.map((item) =>
-                              item.lineId === line.lineId
-                                ? { ...item, notes }
-                                : item,
-                            ),
-                          );
-                        }}
-                      />
-                    </details>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : (
-            <p className={pos.cartEmpty}>Ketuk menu untuk mulai.</p>
-          )}
-          {orderNotes ? <p className={pos.cartNote}>{orderNotes}</p> : null}
+                      <div className={pos.cartItemActions}>
+                        <div
+                          aria-label={`Jumlah ${name}`}
+                          className={pos.stepper}
+                          role="group"
+                        >
+                          <button
+                            aria-label={`Kurangi ${name}`}
+                            disabled={busy}
+                            onClick={() => changeQuantity(line.lineId, -1)}
+                            type="button"
+                          >
+                            −
+                          </button>
+                          <output>{line.quantity}</output>
+                          <button
+                            aria-label={`Tambah jumlah ${name}`}
+                            disabled={
+                              busy ||
+                              !item?.available ||
+                              line.quantity >= 100 ||
+                              stockAtLimit
+                            }
+                            onClick={() => changeQuantity(line.lineId, 1)}
+                            type="button"
+                          >
+                            +
+                          </button>
+                        </div>
+                        <strong>{idr(price * line.quantity)}</strong>
+                      </div>
+                      {item?.stock && quantity > item.stock.quantity ? (
+                        <small className={pos.cartStockWarning} role="status">
+                          {item.stock.quantity
+                            ? `Sisa ${item.stock.quantity} ${item.stock.unit}. Kurangi jumlah pesanan.`
+                            : "Stok habis. Hapus item dari pesanan."}
+                        </small>
+                      ) : null}
+                      <details className={pos.notes}>
+                        <summary>{line.notes || "Catatan item"}</summary>
+                        <input
+                          aria-label={`Catatan ${name}`}
+                          disabled={busy}
+                          maxLength={500}
+                          value={line.notes}
+                          onChange={(event) => {
+                            const notes = event.target.value;
+                            setItems((current) =>
+                              current.map((item) =>
+                                item.lineId === line.lineId
+                                  ? { ...item, notes }
+                                  : item,
+                              ),
+                            );
+                          }}
+                        />
+                      </details>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className={pos.cartEmpty}>Ketuk menu untuk mulai.</p>
+            )}
+            {orderNotes ? <p className={pos.cartNote}>{orderNotes}</p> : null}
+          </div>
           <div className={pos.checkout}>
             <div className={pos.cartTotal}>
               <span>Estimasi total</span>
@@ -1069,6 +1078,11 @@ export default function FnbActions({
           {dialog.kind === "cancel" ? (
             <form className={pos.dialogForm} onSubmit={cancelOrder}>
               <p>{dialog.order.orderCode}</p>
+              {dialog.order.settlementRoute === "ROOM_CHARGE" ? (
+                <p className={pos.dialogHint}>
+                  Pembatalan pesanan ini juga mengoreksi tagihan kamar.
+                </p>
+              ) : null}
               <label className={pos.checkoutField}>
                 Alasan pembatalan
                 <textarea

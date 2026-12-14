@@ -27,11 +27,12 @@ export interface QuoteRequest {
   language: BookingLanguage;
   displayCurrency: DisplayCurrency;
   rooms: RoomSelection[];
+  voucherCode?: string;
 }
 
 export interface BookerInput {
   name: string;
-  email: string;
+  email?: string;
   phone?: string | null;
 }
 

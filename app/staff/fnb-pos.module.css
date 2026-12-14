@@ -452,8 +452,10 @@
 .orderLabels,
 .orderRow {
   display: grid;
-  grid-template-columns:
-    minmax(125px, 1fr) minmax(100px, 0.52fr) minmax(78px, 0.4fr) 112px;
+  grid-template-columns: minmax(125px, 1fr) minmax(100px, 0.52fr) minmax(
+      78px,
+      0.4fr
+    ) 112px;
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
@@ -630,6 +632,54 @@
   .cart {
     position: sticky;
     top: 74px;
+  }
+}
+
+@media (min-width: 700px) and (max-width: 1100px) and (min-height: 500px),
+  (min-width: 700px) and (max-width: 1366px) and (min-height: 500px) and (pointer: coarse) {
+  .workspace[data-pos-register] {
+    display: flex;
+    min-height: 0;
+    flex-direction: column;
+  }
+
+  .pageHeader {
+    flex-shrink: 0;
+    margin-bottom: 9px;
+  }
+
+  .register {
+    min-height: 0;
+    flex: 1;
+    grid-template-columns: minmax(0, 1fr) minmax(270px, 0.62fr);
+    gap: 10px;
+  }
+
+  .catalog,
+  .cartBody {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  .cart {
+    position: static;
+    min-height: 0;
+    align-self: stretch;
+  }
+
+  .cartHeader,
+  .checkout {
+    flex-shrink: 0;
+  }
+
+  .cartBody {
+    flex: 1;
+  }
+
+  .cartList {
+    max-height: none;
+    overflow: visible;
   }
 }
 
