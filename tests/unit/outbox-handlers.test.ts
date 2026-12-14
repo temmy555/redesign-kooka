@@ -80,7 +80,7 @@ describe("outbox delivery hardening", () => {
     );
   });
 
-  it("does not email non-invoice financial documents", async () => {
+  it("emails any document type to the address staff chose with Kirim email", async () => {
     const pool = {
       query: vi.fn().mockResolvedValue({
         rows: [
@@ -108,11 +108,13 @@ describe("outbox delivery hardening", () => {
         documentId: "document-receipt",
         versionId: "version-receipt",
         emailAfterRender: true,
+        emailTo: "finance@example.test",
       },
     });
 
     expect(result).toMatchObject({ fileId: "file-1" });
-    expect(sendMail).not.toHaveBeenCalled();
+    expect(sendMail).toHaveBeenCalledOnce();
+    expect(sendMail.mock.calls[0]?.[0].to).toBe("finance@example.test");
   });
 
   it("uses a stable Message-ID and skips messages already marked sent", async () => {

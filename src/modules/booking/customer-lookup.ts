@@ -280,7 +280,7 @@ export async function getCustomerBooking(params: {
     ),
   );
   const whatsappNumber = (
-    process.env.WHATSAPP_CONTACT_NUMBER ?? "6283831455142"
+    process.env.WHATSAPP_CONTACT_NUMBER ?? "6281130883424"
   ).replace(/\D/g, "");
   const whatsappText = encodeURIComponent(
     `Halo KOOKA, saya ingin mengonfirmasi booking ${reservation.bookingCode}. Total resmi IDR ${Number(reservation.requiredPaymentIdr).toLocaleString("id-ID")}.`,

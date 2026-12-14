@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-const WHATSAPP_NUMBER = "6283831455142";
+const WHATSAPP_NUMBER = "6281130883424";
 
 export default function PublicWhatsAppLink({
   className,

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import {
+  copyCheckinCaptures,
   decideStayTiming,
   recordCheckinCapture,
   transitionStay,
@@ -47,6 +48,12 @@ const schema = z.discriminatedUnion("action", [
         expiresOn: z.string().trim().max(40).optional(),
       })
       .optional(),
+  }),
+  z.object({
+    action: z.literal("COPY_CHECKIN_CAPTURES"),
+    sourceRoomStayId: z.string().uuid(),
+    roomStayId: z.string().uuid().optional(),
+    reservationRoomId: z.string().uuid().optional(),
   }),
   z.object({
     action: z.literal("TIMING_DECISION"),
@@ -117,6 +124,24 @@ export async function POST(request: Request) {
         }),
         { status: 201 },
       );
+    if (body.action === "COPY_CHECKIN_CAPTURES") {
+      if (!body.roomStayId && !body.reservationRoomId)
+        throw new AppError(
+          "VALIDATION_ERROR",
+          "A room stay or reservation room is required",
+        );
+      return NextResponse.json(
+        await copyCheckinCaptures({
+          propertyId,
+          session,
+          idempotencyKey,
+          sourceRoomStayId: body.sourceRoomStayId,
+          roomStayId: body.roomStayId,
+          reservationRoomId: body.reservationRoomId,
+        }),
+        { status: 201 },
+      );
+    }
     if (body.action === "TIMING_DECISION")
       return NextResponse.json(
         await decideStayTiming({

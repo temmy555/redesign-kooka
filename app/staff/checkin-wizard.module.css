@@ -738,6 +738,94 @@
   gap: 12px;
 }
 
+/* Group check-in: one line per booked room */
+.factLine {
+  display: block;
+}
+
+.reuseBox {
+  display: grid;
+  gap: 6px;
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--wz-success-soft);
+  color: var(--wz-success);
+}
+
+.reuseBox small {
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 1rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.check input {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+  accent-color: var(--wz-accent);
+}
+
+.roomLine {
+  padding: 14px 16px;
+  border: 1px solid var(--wz-line);
+  border-radius: 14px;
+  background: var(--wz-panel);
+}
+
+.roomLine[data-off="true"] {
+  background: #efe8dd;
+}
+
+.roomLine .roomGrid {
+  margin-top: 10px;
+}
+
+.roomLine > .muted {
+  margin: 8px 0 0;
+}
+
+.roomLineHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.roomLineHead strong {
+  font-size: 1.0625rem;
+}
+
+.roomLineHead > div > span {
+  color: var(--wz-muted);
+  font-size: 0.875rem;
+}
+
+.extraRoom {
+  padding-top: 12px;
+  border-top: 1px solid #efe7db;
+}
+
+.extraFields {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.extraFields > button {
+  justify-self: start;
+}
+
 @media (max-width: 820px) {
   .roomLayout,
   .twoColumns,

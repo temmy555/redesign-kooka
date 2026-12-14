@@ -547,7 +547,11 @@ async function resolveCheckinCaptureStay(
     reservationRoomId?: string;
     actorUserId: string;
   },
-): Promise<{ roomStayId: string; bookerGuestId: string | null }> {
+): Promise<{
+  roomStayId: string;
+  bookerGuestId: string | null;
+  reservationId: string;
+}> {
   const target = params.roomStayId
     ? eq(roomStays.id, params.roomStayId)
     : params.reservationRoomId
@@ -589,6 +593,7 @@ async function resolveCheckinCaptureStay(
     return {
       roomStayId: candidate.roomStayId,
       bookerGuestId: candidate.bookerGuestId,
+      reservationId: candidate.reservationId,
     };
   if (!["CONFIRMED", "ON_HOLD"].includes(candidate.reservationStatus))
     throw new AppError(
@@ -618,6 +623,7 @@ async function resolveCheckinCaptureStay(
     return {
       roomStayId: created.id,
       bookerGuestId: candidate.bookerGuestId,
+      reservationId: candidate.reservationId,
     };
   const [existing] = await tx
     .select({ roomStayId: roomStays.id })
@@ -628,6 +634,7 @@ async function resolveCheckinCaptureStay(
   return {
     roomStayId: existing.roomStayId,
     bookerGuestId: candidate.bookerGuestId,
+    reservationId: candidate.reservationId,
   };
 }
 
@@ -792,6 +799,220 @@ export async function recordCheckinCapture(params: {
           registrationId: registration.id,
           roomStayId: stay.roomStayId,
           outcome: params.outcome,
+        },
+      };
+    },
+  );
+}
+
+/**
+ * Group check-in: reuse the identity and signature already captured for one
+ * room of a booking on another room of the same booking, so the guest is not
+ * asked again when a room checks in later.
+ */
+export async function copyCheckinCaptures(params: {
+  propertyId: string;
+  sourceRoomStayId: string;
+  roomStayId?: string;
+  reservationRoomId?: string;
+  idempotencyKey: string;
+  session: StaffSessionLike;
+}) {
+  await requirePermission(params.session, params.propertyId, "stay.manage");
+  return withIdempotency(
+    {
+      scope: "operations.checkin.copy",
+      key: params.idempotencyKey,
+      requestHash: stableRequestHash(params),
+      ownerUserId: params.session.user.id,
+    },
+    async (tx) => {
+      const [source] = await tx
+        .select({
+          registrationId: checkinRegistrations.id,
+          reservationId: reservationRooms.reservationId,
+        })
+        .from(checkinRegistrations)
+        .innerJoin(roomStays, eq(roomStays.id, checkinRegistrations.roomStayId))
+        .innerJoin(
+          reservationRooms,
+          eq(reservationRooms.id, roomStays.reservationRoomId),
+        )
+        .innerJoin(
+          reservations,
+          eq(reservations.id, reservationRooms.reservationId),
+        )
+        .where(
+          and(
+            eq(checkinRegistrations.roomStayId, params.sourceRoomStayId),
+            eq(reservations.propertyId, params.propertyId),
+          ),
+        )
+        .limit(1);
+      if (!source)
+        throw new AppError(
+          "NOT_FOUND",
+          "Data registrasi kamar sumber tidak ditemukan",
+        );
+      const target = await resolveCheckinCaptureStay(tx, {
+        propertyId: params.propertyId,
+        roomStayId: params.roomStayId,
+        reservationRoomId: params.reservationRoomId,
+        actorUserId: params.session.user.id,
+      });
+      if (target.reservationId !== source.reservationId)
+        throw new AppError(
+          "CONFLICT",
+          "Identitas hanya dapat dipakai ulang untuk kamar dalam booking yang sama",
+        );
+      if (target.roomStayId === params.sourceRoomStayId)
+        throw new AppError("CONFLICT", "Kamar sumber dan tujuan sama");
+      const items = await tx
+        .select({
+          guestId: checkinCaptureItems.guestId,
+          captureType: checkinCaptureItems.captureType,
+          outcome: checkinCaptureItems.outcome,
+          fileId: checkinCaptureItems.fileId,
+          capturedAt: checkinCaptureItems.capturedAt,
+          reason: checkinCaptureItems.declineOrSkipReason,
+        })
+        .from(checkinCaptureItems)
+        .where(
+          and(
+            eq(checkinCaptureItems.registrationId, source.registrationId),
+            inArray(checkinCaptureItems.captureType, [
+              "IDENTITY_DOCUMENT",
+              "SIGNATURE",
+            ]),
+          ),
+        );
+      if (!items.length)
+        throw new AppError(
+          "CONFLICT",
+          "Belum ada identitas atau tanda tangan yang bisa dipakai ulang",
+        );
+      const identities = await tx
+        .select({
+          guestId: guestIdentityDetails.guestId,
+          identityType: guestIdentityDetails.identityType,
+          identityNumberCiphertext:
+            guestIdentityDetails.identityNumberCiphertext,
+          identityNumberLast4: guestIdentityDetails.identityNumberLast4,
+          nameOnIdentityCiphertext:
+            guestIdentityDetails.nameOnIdentityCiphertext,
+          expiresOnCiphertext: guestIdentityDetails.expiresOnCiphertext,
+        })
+        .from(guestIdentityDetails)
+        .where(
+          and(
+            eq(guestIdentityDetails.registrationId, source.registrationId),
+            isNull(guestIdentityDetails.purgedAt),
+          ),
+        );
+      const anyCaptured = items.some((item) => item.outcome === "CAPTURED");
+      const [registration] = await tx
+        .insert(checkinRegistrations)
+        .values({
+          roomStayId: target.roomStayId,
+          status: anyCaptured ? "PARTIAL" : "SKIPPED",
+          operatedByUserId: params.session.user.id,
+          skippedAt: anyCaptured ? null : new Date(),
+          createdByUserId: params.session.user.id,
+          updatedByUserId: params.session.user.id,
+        })
+        .onConflictDoUpdate({
+          target: checkinRegistrations.roomStayId,
+          set: {
+            status: anyCaptured ? "PARTIAL" : "SKIPPED",
+            operatedByUserId: params.session.user.id,
+            updatedByUserId: params.session.user.id,
+          },
+        })
+        .returning({ id: checkinRegistrations.id });
+      if (!registration)
+        throw new Error("Failed to create check-in registration");
+      for (const item of items) {
+        await tx
+          .insert(checkinCaptureItems)
+          .values({
+            registrationId: registration.id,
+            guestId: item.guestId,
+            captureType: item.captureType,
+            outcome: item.outcome,
+            fileId: item.fileId,
+            capturedAt: item.capturedAt,
+            declineOrSkipReason: item.reason,
+            createdByUserId: params.session.user.id,
+            updatedByUserId: params.session.user.id,
+          })
+          .onConflictDoUpdate({
+            target: [
+              checkinCaptureItems.registrationId,
+              checkinCaptureItems.guestId,
+              checkinCaptureItems.captureType,
+            ],
+            set: {
+              outcome: item.outcome,
+              fileId: item.fileId,
+              capturedAt: item.capturedAt,
+              declineOrSkipReason: item.reason,
+              updatedByUserId: params.session.user.id,
+            },
+          });
+      }
+      for (const identity of identities) {
+        await tx
+          .insert(guestIdentityDetails)
+          .values({
+            registrationId: registration.id,
+            guestId: identity.guestId,
+            identityType: identity.identityType,
+            identityNumberCiphertext: identity.identityNumberCiphertext,
+            identityNumberLast4: identity.identityNumberLast4,
+            nameOnIdentityCiphertext: identity.nameOnIdentityCiphertext,
+            expiresOnCiphertext: identity.expiresOnCiphertext,
+            createdByUserId: params.session.user.id,
+            updatedByUserId: params.session.user.id,
+          })
+          .onConflictDoUpdate({
+            target: [
+              guestIdentityDetails.registrationId,
+              guestIdentityDetails.guestId,
+            ],
+            set: {
+              identityType: identity.identityType,
+              identityNumberCiphertext: identity.identityNumberCiphertext,
+              identityNumberLast4: identity.identityNumberLast4,
+              nameOnIdentityCiphertext: identity.nameOnIdentityCiphertext,
+              expiresOnCiphertext: identity.expiresOnCiphertext,
+              updatedByUserId: params.session.user.id,
+            },
+          });
+      }
+      await recordAuditEvent(
+        {
+          propertyId: params.propertyId,
+          actorUserId: params.session.user.id,
+          actorType: "user",
+          action: "CHECKIN_CAPTURE_COPIED",
+          targetType: "checkin_registration",
+          targetId: registration.id,
+          after: {
+            sourceRoomStayId: params.sourceRoomStayId,
+            captureTypes: items.map((item) => item.captureType),
+            identityCount: identities.length,
+          },
+          result: "SUCCESS",
+        },
+        tx,
+      );
+      return {
+        resultType: "checkin_registration",
+        resultId: registration.id,
+        response: {
+          registrationId: registration.id,
+          roomStayId: target.roomStayId,
+          copied: items.length,
         },
       };
     },

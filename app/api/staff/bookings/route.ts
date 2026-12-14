@@ -80,7 +80,19 @@ const platformSchema = z.object({
   action: z.literal("RESERVE_PLATFORM"),
   platform: z.enum(bookingPlatforms),
   guestName: z.string().trim().min(2).max(160),
-  roomTypeId: z.string().uuid(),
+  // Legacy single-room form; new clients send rooms.
+  roomTypeId: z.string().uuid().optional(),
+  rooms: z
+    .array(
+      z.object({
+        roomTypeId: z.string().uuid(),
+        adults: z.number().int().min(1).max(20),
+        children: z.number().int().min(0).max(20),
+      }),
+    )
+    .min(1)
+    .max(10)
+    .optional(),
   checkInDate: z.iso.date(),
   checkoutDate: z.iso.date(),
   reference: z.string().trim().max(100).optional(),
@@ -355,7 +367,11 @@ export async function POST(request: Request) {
           input: {
             platform: body.platform,
             guestName: body.guestName,
-            roomTypeId: body.roomTypeId,
+            rooms:
+              body.rooms ??
+              (body.roomTypeId
+                ? [{ roomTypeId: body.roomTypeId, adults: 1, children: 0 }]
+                : []),
             checkInDate: body.checkInDate,
             checkoutDate: body.checkoutDate,
             reference: body.reference,

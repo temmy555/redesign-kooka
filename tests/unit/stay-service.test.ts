@@ -44,6 +44,7 @@ vi.mock("../../src/platform/idempotency", () => ({
 }));
 
 import {
+  copyCheckinCaptures,
   decideStayTiming,
   recordCheckinCapture,
   transitionStay,
@@ -393,6 +394,65 @@ describe("stay service", () => {
 
     expect(result).toMatchObject({ roomStayId: U2, outcome: "CAPTURED" });
     expect(mocks.encryptSensitiveValue).toHaveBeenCalled();
+  });
+
+  it("reuses identity and signature from another room of the same booking", async () => {
+    const U4 = "44444444-4444-4444-a444-444444444444";
+    mocks.select
+      .mockReturnValueOnce(chain([{ registrationId: U1, reservationId: U3 }]))
+      .mockReturnValueOnce(
+        chain([{ roomStayId: U4, bookerGuestId: U3, reservationId: U3 }]),
+      )
+      .mockReturnValueOnce(
+        chain([
+          { guestId: U3, captureType: "IDENTITY_DOCUMENT", outcome: "CAPTURED", fileId: U1, capturedAt: new Date(), reason: null },
+          { guestId: U3, captureType: "SIGNATURE", outcome: "CAPTURED", fileId: U2, capturedAt: new Date(), reason: null },
+        ]),
+      )
+      .mockReturnValueOnce(
+        chain([
+          {
+            guestId: U3,
+            identityType: "KTP",
+            identityNumberCiphertext: "encrypted:3578000012345678",
+            identityNumberLast4: "5678",
+            nameOnIdentityCiphertext: null,
+            expiresOnCiphertext: null,
+          },
+        ]),
+      );
+    mocks.insert.mockReturnValueOnce(chain([{ id: U2 }])).mockReturnValue(chain());
+
+    const result = await copyCheckinCaptures({
+      propertyId: U1,
+      sourceRoomStayId: U2,
+      roomStayId: U4,
+      idempotencyKey: "copy-1",
+      session,
+    });
+
+    expect(result).toMatchObject({ roomStayId: U4, copied: 2 });
+    // registration + two capture items + one identity row
+    expect(mocks.insert).toHaveBeenCalledTimes(4);
+    expect(mocks.encryptSensitiveValue).not.toHaveBeenCalled();
+  });
+
+  it("refuses to reuse identity across different bookings", async () => {
+    const U4 = "44444444-4444-4444-a444-444444444444";
+    mocks.select
+      .mockReturnValueOnce(chain([{ registrationId: U1, reservationId: U3 }]))
+      .mockReturnValueOnce(
+        chain([{ roomStayId: U4, bookerGuestId: U3, reservationId: U1 }]),
+      );
+    await expect(
+      copyCheckinCaptures({
+        propertyId: U1,
+        sourceRoomStayId: U2,
+        roomStayId: U4,
+        idempotencyKey: "copy-2",
+        session,
+      }),
+    ).rejects.toThrow("booking yang sama");
   });
 
   it("rejects captured evidence without a private stored file", async () => {

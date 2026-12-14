@@ -5,6 +5,7 @@ import { z } from "zod";
 import {
   getFinancialDocumentRenderStatus,
   retryFinancialDocumentRender,
+  sendFinancialDocumentEmail,
 } from "../../../../../src/modules/operations/finance-service";
 import { AuthorizationError } from "../../../../../src/platform/authorization";
 import { AppError, toErrorResponse } from "../../../../../src/platform/errors";
@@ -35,7 +36,9 @@ function errorResponse(error: unknown) {
   const response = toErrorResponse(
     error instanceof FileNotAccessibleError
       ? new AppError("NOT_FOUND", "PDF tidak tersedia")
-      : error,
+      : error instanceof z.ZodError
+        ? new AppError("VALIDATION_ERROR", "Alamat email tidak valid")
+        : error,
   );
   return NextResponse.json(response.body, { status: response.status });
 }
@@ -132,12 +135,31 @@ export async function POST(
     const { documentId } = await context.params;
     if (!z.string().uuid().safeParse(documentId).success)
       throw new AppError("VALIDATION_ERROR", "ID dokumen tidak valid");
-    z.object({ action: z.literal("RETRY_RENDER") }).parse(await request.json());
+    const body = z
+      .discriminatedUnion("action", [
+        z.object({ action: z.literal("RETRY_RENDER") }),
+        z.object({
+          action: z.literal("SEND_EMAIL"),
+          recipientEmail: z.string().trim().email().max(320),
+        }),
+      ])
+      .parse(await request.json());
     const idempotencyKey = request.headers.get("idempotency-key")?.trim();
     if (!idempotencyKey || idempotencyKey.length > 160)
       throw new AppError(
         "VALIDATION_ERROR",
         "A valid Idempotency-Key header is required",
+      );
+    if (body.action === "SEND_EMAIL")
+      return NextResponse.json(
+        await sendFinancialDocumentEmail({
+          propertyId,
+          documentId,
+          recipientEmail: body.recipientEmail,
+          idempotencyKey,
+          session,
+        }),
+        { status: 202 },
       );
 
     return NextResponse.json(

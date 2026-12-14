@@ -642,11 +642,11 @@ export function createOutboxHandlers(environment, pool) {
         client.release();
       }
     }
-    if (
-      event?.payload?.emailAfterRender &&
-      row.recipient_email &&
-      row.document_type === "INVOICE"
-    ) {
+    const emailTo =
+      typeof event?.payload?.emailTo === "string" && event.payload.emailTo.trim()
+        ? event.payload.emailTo.trim()
+        : row.recipient_email;
+    if (event?.payload?.emailAfterRender && emailTo) {
       const documentText =
         row.language === "en"
           ? `Attached is ${row.document_type} ${row.document_number} from KOOKA Residence Surabaya. All official amounts are in IDR.`
@@ -654,7 +654,7 @@ export function createOutboxHandlers(environment, pool) {
       await transporter.sendMail({
         messageId: stableMessageId(event, environment.APP_URL),
         from,
-        to: row.recipient_email,
+        to: emailTo,
         subject: `${row.document_type} ${row.document_number}`,
         text: documentText,
         html: financialDocumentEmailHtml(row, environment.APP_URL),

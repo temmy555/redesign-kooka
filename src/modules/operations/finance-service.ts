@@ -332,6 +332,92 @@ export async function retryFinancialDocumentRender(params: {
   );
 }
 
+/** Email an issued document's PDF on request from the staff "Kirim email" button. */
+export async function sendFinancialDocumentEmail(params: {
+  propertyId: string;
+  documentId: string;
+  recipientEmail: string;
+  idempotencyKey: string;
+  session: StaffSessionLike;
+}) {
+  await requirePermission(params.session, params.propertyId, "payment.manage");
+  return withIdempotency<{ documentId: string; queued: boolean; recipientEmail: string }>(
+    {
+      scope: "operations.financial-document.send-email",
+      key: params.idempotencyKey,
+      requestHash: stableRequestHash(params),
+      ownerUserId: params.session.user.id,
+    },
+    async (tx) => {
+      const [document] = await tx
+        .select({
+          documentId: financialDocuments.id,
+          documentStatus: financialDocuments.status,
+          versionId: financialDocumentVersions.id,
+        })
+        .from(financialDocuments)
+        .innerJoin(
+          financialDocumentVersions,
+          eq(financialDocumentVersions.documentId, financialDocuments.id),
+        )
+        .innerJoin(folios, eq(folios.id, financialDocuments.folioId))
+        .innerJoin(reservations, eq(reservations.id, folios.reservationId))
+        .where(
+          and(
+            eq(financialDocuments.id, params.documentId),
+            eq(financialDocuments.propertyId, params.propertyId),
+            eq(reservations.propertyId, params.propertyId),
+          ),
+        )
+        .orderBy(desc(financialDocumentVersions.versionNumber))
+        .limit(1);
+      if (!document)
+        throw new AppError("NOT_FOUND", "Dokumen keuangan tidak ditemukan");
+      if (["SUPERSEDED", "VOIDED"].includes(document.documentStatus))
+        throw new AppError(
+          "CONFLICT",
+          "Dokumen ini sudah tidak berlaku dan tidak dapat dikirim.",
+        );
+      await enqueueOutboxEvent(
+        {
+          topic: "financial-document.render",
+          aggregateType: "financial_document",
+          aggregateId: document.documentId,
+          payload: {
+            documentId: document.documentId,
+            versionId: document.versionId,
+            emailAfterRender: true,
+            emailTo: params.recipientEmail,
+          },
+        },
+        tx,
+      );
+      await recordAuditEvent(
+        {
+          propertyId: params.propertyId,
+          actorUserId: params.session.user.id,
+          actorType: "user",
+          action: "FINANCIAL_DOCUMENT_EMAIL_QUEUED",
+          targetType: "financial_document",
+          targetId: document.documentId,
+          after: { recipientDomain: params.recipientEmail.split("@")[1] ?? null },
+          result: "SUCCESS",
+        },
+        tx,
+      );
+      return {
+        resultType: "financial_document",
+        resultId: document.documentId,
+        response: {
+          documentId: document.documentId,
+          queued: true,
+          recipientEmail: params.recipientEmail,
+        },
+      };
+    },
+  );
+}
+
 export async function postFolioEntry(params: {
   propertyId: string;
   folioId: string;
@@ -886,9 +972,8 @@ export async function issueFinancialDocument(params: {
           payload: {
             documentId: document.id,
             versionId: version.id,
-            emailAfterRender:
-              params.documentType === "INVOICE" &&
-              Boolean(params.recipientEmail),
+            // Issuing only renders the PDF; staff send it with "Kirim email".
+            emailAfterRender: false,
           },
         },
         tx,

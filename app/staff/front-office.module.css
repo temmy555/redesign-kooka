@@ -194,6 +194,35 @@
   color: var(--settings-accent);
 }
 
+.channel {
+  display: inline-block;
+  justify-self: start;
+  align-self: flex-start;
+  width: fit-content;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.channel[data-channel="ONLINE"] {
+  color: #2f5a7a;
+  background: #eaf1f7;
+}
+
+.channel[data-channel="DIRECT"] {
+  color: #5d4a3c;
+  background: #f1ebe3;
+}
+
+.channel[data-channel="PLATFORM"] {
+  color: #8a4a12;
+  background: #fbeedd;
+}
+
 .badge {
   display: inline-block;
   padding: 3px 7px;
@@ -257,7 +286,7 @@
 }
 
 .inspectorHeader span,
-.identity > span:not(.badge) {
+.identity > span:not(.badge):not(.channel) {
   color: var(--settings-muted);
   font-size: 0.875rem;
 }
@@ -301,8 +330,17 @@
 
 .detailPanel,
 .detailFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--settings-line);
+}
+
+.detailFooter p {
+  margin: 0;
 }
 
 .detailStack h3,

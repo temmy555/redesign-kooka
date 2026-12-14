@@ -790,7 +790,7 @@ function BookingConfirmation({
     locale === "id"
       ? `Halo KOOKA, saya sudah melakukan pembayaran untuk booking ${reservation.bookingCode} sebesar ${money(reservation.requiredPaymentIdr)}. Saya akan mengirimkan bukti pembayaran pada chat ini.`
       : `Hello KOOKA, I have paid ${money(reservation.requiredPaymentIdr)} for booking ${reservation.bookingCode}. I will send the payment proof in this chat.`;
-  const whatsappUrl = `https://wa.me/6283831455142?text=${encodeURIComponent(message)}`;
+  const whatsappUrl = `https://wa.me/6281130883424?text=${encodeURIComponent(message)}`;
   return (
     <main className="booking-page booking-success-page">
       <header className="booking-header">

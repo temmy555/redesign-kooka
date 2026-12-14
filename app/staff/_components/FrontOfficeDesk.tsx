@@ -10,7 +10,10 @@ import {
   ReasonDialog,
   nextDate,
 } from "./FormControls";
-import CheckInWizard from "./CheckInWizard";
+import CheckInWizard, {
+  type WizardReuseSource,
+  type WizardRoom,
+} from "./CheckInWizard";
 import StaffNotice from "./StaffNotice";
 import PaginationControls from "./PaginationControls";
 import {
@@ -326,8 +329,96 @@ export function bookingStatusLabel(status: string) {
   );
 }
 
+/** Where the booking came from: website, front desk, or an OTA platform. */
+export function bookingChannel(
+  booking: Pick<Booking, "source" | "bookingPlatform">,
+): { key: string; label: string } {
+  if (booking.bookingPlatform)
+    return { key: "PLATFORM", label: bookingPlatformLabels[booking.bookingPlatform] };
+  if (booking.source === "ONLINE") return { key: "ONLINE", label: "Online" };
+  return { key: "DIRECT", label: "Langsung" };
+}
+
 function roomHasActiveStay(room: RoomLine) {
   return room.stayStatus === "IN_HOUSE" || room.stayStatus === "DUE_OUT";
+}
+
+export function roomAwaitsArrival(room: Pick<RoomLine, "lineStatus" | "stayStatus">) {
+  return (
+    isActiveReservationRoom(room) &&
+    ["", "NOT_STARTED", "DUE_IN", "NO_SHOW"].includes(room.stayStatus ?? "")
+  );
+}
+
+function wizardUnit(unit: RoomMaster["roomUnits"][number]) {
+  return {
+    id: unit.id,
+    roomNumber: unit.roomNumber,
+    housekeepingStatus: unit.housekeepingStatus,
+    serviceabilityStatus: unit.serviceabilityStatus,
+    occupancyStatus: unit.occupancyStatus,
+  };
+}
+
+/**
+ * Every allocated room of the booking still waiting to check in, for the group
+ * wizard. Allocation stays a separate step before check-in.
+ */
+function checkInRooms(booking: Booking, roomMaster: RoomMaster): WizardRoom[] {
+  return booking.rooms
+    .filter((room) => roomAwaitsArrival(room) && room.roomUnitId)
+    .flatMap((room) => {
+    const allocated = roomMaster.roomUnits.find(
+      (unit) => unit.id === room.roomUnitId,
+    );
+    if (!allocated) return [];
+    const type = roomMaster.roomTypes.find(
+      (entry) => entry.roomTypeId === room.roomTypeId,
+    );
+    return [
+      {
+        reservationRoomId: room.reservationRoomId,
+        roomStayId: room.roomStayId,
+        roomTypeName: type?.nameId ?? type?.code ?? "Kamar",
+        checkInDate: room.checkInDate,
+        checkoutDate: room.checkoutDate,
+        adults: room.adults,
+        childCount: room.children,
+        allocatedUnit: wizardUnit(allocated),
+        availableUnits: [],
+        capturedTypes: (room.registrationItems ?? [])
+          .filter((item) => item.outcome === "CAPTURED")
+          .map((item) => item.captureType),
+      },
+    ];
+  });
+}
+
+/** A room of the booking that already checked in, whose identity can be reused. */
+function checkInReuseSource(booking: Booking): WizardReuseSource | null {
+  const source = booking.rooms.find(
+    (room) =>
+      Boolean(room.roomStayId) &&
+      !roomAwaitsArrival(room) &&
+      (room.registrationItems ?? []).some((item) =>
+        ["IDENTITY_DOCUMENT", "SIGNATURE"].includes(item.captureType),
+      ),
+  );
+  if (!source?.roomStayId) return null;
+  const items = source.registrationItems ?? [];
+  return {
+    roomStayId: source.roomStayId,
+    roomNumber: source.roomNumber,
+    identityLabel: source.identityNumberLast4
+      ? `${source.identityType ?? "Identitas"} •••• ${source.identityNumberLast4}`
+      : null,
+    hasIdentity: items.some(
+      (item) => item.captureType === "IDENTITY_DOCUMENT" && item.outcome === "CAPTURED",
+    ),
+    hasSignature: items.some(
+      (item) => item.captureType === "SIGNATURE" && item.outcome === "CAPTURED",
+    ),
+  };
 }
 
 function bookingDisplayStatus(booking: Booking) {
@@ -348,6 +439,7 @@ export function nextBookingAction(
   }
   if (booking.status !== "CONFIRMED") return null;
   const active = booking.rooms.filter(isActiveReservationRoom);
+  // Allocation locks the physical room so online stock never double-books it.
   const unassigned = active.find((room) => !room.roomUnitId);
   if (unassigned) {
     return { section: "allocation", label: "Alokasikan kamar", room: unassigned };
@@ -730,6 +822,12 @@ export default function FrontOfficeDesk({
               onChanged={reloadDesk}
               onOpenPayment={(booking) => openOperation("payment", booking)}
               onOpenAllocation={(booking, room) => openOperation("allocation", booking, room)}
+              onBackToBookings={() => {
+                setActive("booking");
+                window.requestAnimationFrame(() =>
+                  bookingRegion.current?.focus(),
+                );
+              }}
               roomMaster={roomMaster}
               setNotice={setNotice}
               stays={stays}
@@ -762,7 +860,35 @@ function PlatformBookingForm({
   const today = toJakartaDateString();
   const [platform, setPlatform] = useState("");
   const [guestName, setGuestName] = useState("");
-  const [roomTypeId, setRoomTypeId] = useState("");
+  const [rooms, setRooms] = useState<
+    Array<{ roomTypeId: string; adults: string; children: string }>
+  >([{ roomTypeId: "", adults: "2", children: "0" }]);
+  const roomsReady = rooms.every((room) => room.roomTypeId);
+  const updateRoom = (
+    index: number,
+    patch: Partial<{ roomTypeId: string; adults: string; children: string }>,
+  ) =>
+    setRooms((current) =>
+      current.map((room, roomIndex) =>
+        roomIndex === index ? { ...room, ...patch } : room,
+      ),
+    );
+  const typeLabel = (id: string) => {
+    const type = roomTypes.find((entry) => entry.roomTypeId === id);
+    return type?.nameId ?? type?.code ?? "Kamar";
+  };
+  const typeCounts = [...new Set(rooms.map((room) => room.roomTypeId))]
+    .filter(Boolean)
+    .map((id) => ({
+      id,
+      label: typeLabel(id),
+      count: rooms.filter((room) => room.roomTypeId === id).length,
+    }));
+  const totalAdults = rooms.reduce((sum, room) => sum + Number(room.adults), 0);
+  const totalChildren = rooms.reduce(
+    (sum, room) => sum + Number(room.children),
+    0,
+  );
   const [checkInDate, setCheckInDate] = useState(today);
   const [checkoutDate, setCheckoutDate] = useState(() => nextDate(today));
   const [reference, setReference] = useState("");
@@ -776,7 +902,7 @@ function PlatformBookingForm({
     if (
       saving.current ||
       !platform ||
-      !roomTypeId ||
+      !roomsReady ||
       guestName.trim().length < 2
     )
       return;
@@ -784,7 +910,11 @@ function PlatformBookingForm({
       action: "RESERVE_PLATFORM",
       platform,
       guestName: guestName.trim(),
-      roomTypeId,
+      rooms: rooms.map((room) => ({
+        roomTypeId: room.roomTypeId,
+        adults: Number(room.adults),
+        children: Number(room.children),
+      })),
       checkInDate,
       checkoutDate,
       reference: reference.trim() || undefined,
@@ -803,7 +933,10 @@ function PlatformBookingForm({
       );
       setNotice({
         tone: "success",
-        message: `Booking ${String(result.bookingCode)} terkonfirmasi. Pilih nomor kamar untuk menyelesaikan alokasi.`,
+        message:
+          rooms.length > 1
+            ? `Booking ${String(result.bookingCode)} terkonfirmasi: ${rooms.length} kamar dalam satu booking dan satu tagihan. Pilih nomor tiap kamar untuk menyelesaikan alokasi.`
+            : `Booking ${String(result.bookingCode)} terkonfirmasi. Pilih nomor kamar untuk menyelesaikan alokasi.`,
       });
       await onCreated(String(result.reservationRoomId));
     } catch (error) {
@@ -870,19 +1003,6 @@ function PlatformBookingForm({
               onChange={setCheckoutDate}
             />
           </div>
-          <div className={styles.fieldGroup}>
-            <span>Tipe kamar</span>
-            <KookaSelect
-              ariaLabel="Tipe kamar booking platform"
-              onChange={setRoomTypeId}
-              options={roomTypes.map((type) => ({
-                value: type.roomTypeId,
-                label: type.nameId ?? type.code,
-              }))}
-              placeholder="Pilih tipe kamar"
-              value={roomTypeId}
-            />
-          </div>
           <label>
             Nomor reservasi platform (opsional)
             <input
@@ -892,7 +1012,7 @@ function PlatformBookingForm({
             />
           </label>
           <label>
-            Harga deal total (opsional)
+            Harga deal total semua kamar (opsional)
             <MoneyInput
               ariaLabel="Harga deal total IDR"
               onChange={setDeal}
@@ -900,9 +1020,104 @@ function PlatformBookingForm({
             />
           </label>
         </div>
+        <div className={styles.roomRows}>
+          <strong>Kamar dipesan</strong>
+          {rooms.map((room, index) => (
+            <div className={styles.roomInputRow} key={index}>
+              <div className={styles.fieldGroup}>
+                <span>Tipe kamar {rooms.length > 1 ? index + 1 : ""}</span>
+                <KookaSelect
+                  ariaLabel={`Tipe kamar ${index + 1} booking platform`}
+                  emptyMessage="Belum ada tipe kamar aktif."
+                  onChange={(value) => updateRoom(index, { roomTypeId: value })}
+                  options={roomTypes.map((type) => ({
+                    value: type.roomTypeId,
+                    label: type.nameId ?? type.code,
+                    description: type.maximumTotalGuests
+                      ? `Maks. ${type.maximumTotalGuests} tamu`
+                      : undefined,
+                  }))}
+                  placeholder="Pilih tipe kamar"
+                  value={room.roomTypeId}
+                />
+              </div>
+              <div className={styles.roomQuantityFields}>
+                <RoomQuantityField
+                  label="Dewasa"
+                  minimum={1}
+                  value={room.adults}
+                  onChange={(adults) => updateRoom(index, { adults })}
+                />
+                <RoomQuantityField
+                  label="Anak"
+                  value={room.children}
+                  onChange={(children) => updateRoom(index, { children })}
+                />
+              </div>
+              {rooms.length > 1 ? (
+                <button
+                  aria-label={`Hapus kamar ${index + 1}`}
+                  className={styles.removeButton}
+                  onClick={() =>
+                    setRooms((current) =>
+                      current.filter((_, roomIndex) => roomIndex !== index),
+                    )
+                  }
+                  type="button"
+                >
+                  ×
+                </button>
+              ) : null}
+            </div>
+          ))}
+          <div>
+            <button
+              className={styles.secondaryButton}
+              disabled={rooms.length >= 10}
+              onClick={() =>
+                setRooms((current) => [
+                  ...current,
+                  {
+                    roomTypeId: current[current.length - 1]?.roomTypeId ?? "",
+                    adults: "2",
+                    children: "0",
+                  },
+                ])
+              }
+              type="button"
+            >
+              + Tambah kamar
+            </button>
+          </div>
+        </div>
+        {roomsReady && rooms.length > 1 ? (
+          <div className={styles.selectionSummary}>
+            <span>
+              Jumlah kamar
+              <strong>{rooms.length} kamar</strong>
+            </span>
+            <span>
+              Rincian
+              <strong>
+                {typeCounts.map((type) => `${type.label} ${type.count}×`).join(" · ")}
+              </strong>
+            </span>
+            <span>
+              Tamu
+              <strong>
+                {totalAdults} dewasa
+                {totalChildren ? ` · ${totalChildren} anak` : ""}
+              </strong>
+            </span>
+          </div>
+        ) : null}
         <p className={styles.inlineHint}>
           Gunakan formulir ini untuk booking yang biaya kamarnya sudah ditangani
-          platform.
+          platform. Semua kamar masuk satu booking dan satu tagihan; tanggalnya
+          sama untuk semua kamar. Harga deal kosong berarti memakai harga
+          sistem; bila diisi, harga deal dibagi rata ke setiap kamar per malam.
+          Biaya kamar langsung tercatat lunas via platform. Kalau salah satu
+          tipe kamar penuh, booking tidak disimpan.
         </p>
         <div>
           <button
@@ -910,13 +1125,17 @@ function PlatformBookingForm({
             disabled={
               busy ||
               !platform ||
-              !roomTypeId ||
+              !roomsReady ||
               guestName.trim().length < 2 ||
               checkoutDate <= checkInDate
             }
             type="submit"
           >
-            {busy ? "Menyimpan…" : "Konfirmasi & alokasikan kamar"}
+            {busy
+              ? "Menyimpan…"
+              : rooms.length > 1
+                ? `Konfirmasi & alokasikan ${rooms.length} kamar`
+                : "Konfirmasi & alokasikan kamar"}
           </button>
         </div>
       </form>
@@ -942,11 +1161,28 @@ function AllocationPanel({
   const [busy, setBusy] = useState(false);
   const [assignedRoom, setAssignedRoom] = useState("");
   const submitting = useRef(false);
+  // Opened from a booking: only that booking's rooms that still need a number.
+  const [bookingId] = useState(
+    () =>
+      stays.find(({ room }) => room.reservationRoomId === initialRoomId)
+        ?.booking.id ?? "",
+  );
   const eligible = stays.filter(
     ({ booking, room }) =>
       ["CONFIRMED", "ON_HOLD"].includes(booking.status) &&
+      (!bookingId || booking.id === bookingId) &&
       (!room.roomUnitId || room.reservationRoomId === roomId),
   );
+  const roomLabel = (booking: Booking, line: RoomLine) => {
+    const lines = booking.rooms.filter(isActiveReservationRoom);
+    const type =
+      roomMaster.roomTypes.find((entry) => entry.roomTypeId === line.roomTypeId)
+        ?.nameId ?? "Kamar";
+    const index = lines.findIndex(
+      (entry) => entry.reservationRoomId === line.reservationRoomId,
+    );
+    return lines.length > 1 ? `Kamar ${index + 1} dari ${lines.length} · ${type}` : type;
+  };
   const selected = eligible.find(
     ({ room }) => room.reservationRoomId === roomId,
   );
@@ -975,11 +1211,24 @@ function AllocationPanel({
         roomUnitId: unit.id,
         reason: "Alokasi nomor kamar oleh Front Office",
       });
-      setAssignedRoom(unit.roomNumber);
+      const next = eligible.find(
+        (entry) =>
+          entry.booking.id === selected?.booking.id &&
+          entry.room.reservationRoomId !== room.reservationRoomId &&
+          !entry.room.roomUnitId,
+      );
       setNotice({
         tone: "success",
-        message: `Kamar ${unit.roomNumber} sudah dialokasikan.`,
+        message: next
+          ? `Kamar ${unit.roomNumber} sudah dialokasikan. Lanjutkan alokasi kamar berikutnya.`
+          : `Kamar ${unit.roomNumber} sudah dialokasikan.`,
       });
+      if (next) {
+        setRoomId(next.room.reservationRoomId);
+        setUnitId("");
+      } else {
+        setAssignedRoom(unit.roomNumber);
+      }
       await onChanged();
     } catch (error) {
       setNotice({
@@ -1000,22 +1249,34 @@ function AllocationPanel({
       </div>
       <form className={styles.staffForm} onSubmit={assign}>
         <div className={styles.fieldGroup}>
-          <span>Booking / kamar</span>
+          <span>{bookingId ? "Kamar yang belum dialokasikan" : "Booking / kamar"}</span>
           <KookaSelect
-            ariaLabel="Pilih booking untuk alokasi kamar"
+            ariaLabel="Pilih kamar untuk alokasi"
             disabled={busy}
-            emptyMessage="Tidak ada booking yang perlu dialokasikan."
+            emptyMessage={
+              bookingId
+                ? "Semua kamar di booking ini sudah dialokasikan."
+                : "Tidak ada booking yang perlu dialokasikan."
+            }
             onChange={(value) => {
               setRoomId(value);
               setUnitId("");
               setAssignedRoom("");
             }}
-            options={eligible.map(({ booking, room }) => ({
-              value: room.reservationRoomId,
-              label: `${booking.bookingCode} · ${booking.bookerName}`,
-              description: `${roomMaster.roomTypes.find((type) => type.roomTypeId === room.roomTypeId)?.nameId ?? "Kamar"} · ${stayDates(room.checkInDate, room.checkoutDate)}`,
-            }))}
-            placeholder="Pilih booking"
+            options={eligible.map(({ booking, room }) =>
+              bookingId
+                ? {
+                    value: room.reservationRoomId,
+                    label: roomLabel(booking, room),
+                    description: `${stayDates(room.checkInDate, room.checkoutDate)} · ${room.adults} dewasa${room.children ? ` · ${room.children} anak` : ""}`,
+                  }
+                : {
+                    value: room.reservationRoomId,
+                    label: `${booking.bookingCode} · ${booking.bookerName}`,
+                    description: `${roomLabel(booking, room)} · ${stayDates(room.checkInDate, room.checkoutDate)}`,
+                  },
+            )}
+            placeholder={bookingId ? "Pilih kamar" : "Pilih booking"}
             value={roomId}
           />
         </div>
@@ -1736,6 +1997,7 @@ function BookingTable({
   const [section, setSection] = useState<BookingSection>("stay");
   const [cancellingId, setCancellingId] = useState("");
   const [cancelReason, setCancelReason] = useState("");
+  const [checkoutBooking, setCheckoutBooking] = useState<Booking | null>(null);
   const cancelling = useRef(false);
   const detail = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLElement>(null);
@@ -1982,10 +2244,13 @@ function BookingTable({
                 >
                   <div className={frontOffice.guest} role="cell">
                     <strong>{booking.bookerName}</strong>
-                    <small>
-                      {booking.bookingCode}
-                      {booking.bookingPlatform ? ` · ${bookingPlatformLabels[booking.bookingPlatform]}` : ""}
-                    </small>
+                    <small>{booking.bookingCode}</small>
+                    <span
+                      className={frontOffice.channel}
+                      data-channel={bookingChannel(booking).key}
+                    >
+                      {bookingChannel(booking).label}
+                    </span>
                   </div>
                   <div className={frontOffice.stay} role="cell">
                     <small className={frontOffice.mobileLabel}>Menginap</small>
@@ -2050,7 +2315,9 @@ function BookingTable({
                         onClick={() => {
                           setSelectedId(booking.id);
                           setSection(next.section === "payment" ? "payment" : "stay");
-                          if (next.section === "payment") {
+                          if (next.label === "Check-out") {
+                            setCheckoutBooking(booking);
+                          } else if (next.section === "payment") {
                             window.requestAnimationFrame(() => detail.current?.focus());
                           } else {
                             onOpenOperation(next.section, booking, next.room);
@@ -2127,12 +2394,17 @@ function BookingTable({
             <div className={frontOffice.identity}>
               <strong>{selected.bookerName}</strong>
               {selected.bookerEmail ? <span>{selected.bookerEmail}</span> : null}
-              {selected.bookingPlatform ? (
-                <span>
-                  {bookingPlatformLabels[selected.bookingPlatform]}
-                  {selected.platformReference ? ` · ${selected.platformReference}` : ""}
-                </span>
-              ) : null}
+              <span
+                className={frontOffice.channel}
+                data-channel={bookingChannel(selected).key}
+              >
+                {bookingChannel(selected).key === "PLATFORM"
+                  ? `Via ${bookingChannel(selected).label}`
+                  : bookingChannel(selected).key === "ONLINE"
+                    ? "Booking online (website)"
+                    : "Booking langsung (Front Office)"}
+                {selected.platformReference ? ` · ${selected.platformReference}` : ""}
+              </span>
               <span
                 className={frontOffice.badge}
                 data-status={selectedDisplayStatus}
@@ -2194,10 +2466,14 @@ function BookingTable({
             </div>
             {selectedHasActiveStay ? (
               <div className={frontOffice.detailFooter}>
-                <p>
-                  Tamu sudah check-in. Tinjau tagihan, lalu proses checkout di
-                  Check-in &amp; Kamar.
-                </p>
+                <p>Tamu sedang menginap. Tinjau tagihan sebelum checkout.</p>
+                <button
+                  className={settings.primary}
+                  onClick={() => setCheckoutBooking(selected)}
+                  type="button"
+                >
+                  Checkout kamar
+                </button>
               </div>
             ) : ["DRAFT", "ON_HOLD", "CONFIRMED"].includes(selected.status) ? (
               <div className={frontOffice.detailFooter}>
@@ -2233,6 +2509,20 @@ function BookingTable({
         open={Boolean(cancellingId)}
         title="Batalkan booking?"
         value={cancelReason}
+      />
+      <CheckoutDialog
+        booking={checkoutBooking}
+        onClose={() => setCheckoutBooking(null)}
+        onDone={async (message) => {
+          setNotice({ tone: "success", message });
+          await onChanged();
+        }}
+        onPayment={(booking) => {
+          setSelectedId(booking.id);
+          setSection("payment");
+          window.requestAnimationFrame(() => detail.current?.focus());
+        }}
+        roomMaster={roomMaster}
       />
     </div>
   );
@@ -3122,6 +3412,139 @@ function PaymentPanel({
   );
 }
 
+/** Checkout one or several in-house rooms of a booking, as in the mockup. */
+function CheckoutDialog({
+  booking,
+  roomMaster,
+  onClose,
+  onPayment,
+  onDone,
+}: {
+  booking: Booking | null;
+  roomMaster: RoomMaster;
+  onClose: () => void;
+  onPayment: (booking: Booking) => void;
+  onDone: (message: string) => Promise<void>;
+}) {
+  const [picks, setPicks] = useState<Record<string, boolean>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const rooms = (booking?.rooms ?? []).filter(
+    (room) => roomHasActiveStay(room) && room.roomStayId,
+  );
+  const chosen = rooms.filter(
+    (room) => picks[room.reservationRoomId] !== false,
+  );
+  const balance = Number(booking?.folioBalanceIdr ?? 0);
+  const outstanding = Math.abs(balance) >= 0.5;
+  const typeName = (room: RoomLine) =>
+    roomMaster.roomTypes.find((type) => type.roomTypeId === room.roomTypeId)
+      ?.nameId ?? "Kamar";
+
+  function close() {
+    if (busy) return;
+    setPicks({});
+    setError("");
+    onClose();
+  }
+
+  async function confirm() {
+    if (!booking || busy || !chosen.length || outstanding) return;
+    setBusy(true);
+    setError("");
+    const done: string[] = [];
+    try {
+      for (const room of chosen) {
+        await mutate("/api/staff/stays", {
+          action: "CHECK_OUT",
+          roomStayId: room.roomStayId,
+          reason: "Checkout oleh Front Office",
+          overrideReadiness: false,
+          departureOutcome: "CLEARED",
+        });
+        done.push(`Kamar ${room.roomNumber ?? "-"}`);
+      }
+      setPicks({});
+      onClose();
+      await onDone(
+        `${done.join(" dan ")} sudah checkout dan langsung siap ditempati lagi.`,
+      );
+    } catch (caught) {
+      setError(
+        `${done.length ? `${done.join(" dan ")} sudah checkout. ` : ""}${
+          caught instanceof Error ? caught.message : "Checkout gagal."
+        }`,
+      );
+      if (done.length) await onDone(`${done.join(" dan ")} sudah checkout.`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <ActionDialog
+      confirmDisabled={busy || !chosen.length || outstanding}
+      confirmLabel={busy ? "Memproses…" : `Checkout ${chosen.length} kamar`}
+      description="Pilih kamar yang checkout sekarang."
+      onCancel={close}
+      onConfirm={() => void confirm()}
+      open={Boolean(booking)}
+      title="Checkout kamar"
+    >
+      <div className={styles.checkoutPicks}>
+        {rooms.map((room) => (
+          <label className={styles.checkoutPick} key={room.reservationRoomId}>
+            <input
+              checked={picks[room.reservationRoomId] !== false}
+              disabled={busy}
+              onChange={(event) =>
+                setPicks({
+                  ...picks,
+                  [room.reservationRoomId]: event.target.checked,
+                })
+              }
+              type="checkbox"
+            />
+            <strong>Kamar {room.roomNumber ?? "-"}</strong>
+            <span>· {typeName(room)}</span>
+          </label>
+        ))}
+      </div>
+      {outstanding ? (
+        <div className={styles.checkoutDue}>
+          <span>
+            {balance > 0
+              ? `Masih ada tagihan ${formatIdr(balance)}. Lunasi dulu sebelum checkout.`
+              : `Ada kelebihan pembayaran ${formatIdr(Math.abs(balance))}. Selesaikan refund dulu sebelum checkout.`}
+          </span>
+          {booking ? (
+            <button
+              className={styles.secondaryButton}
+              onClick={() => {
+                close();
+                onPayment(booking);
+              }}
+              type="button"
+            >
+              Catat pembayaran
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <p className={styles.checkoutClear}>
+          Tagihan booking lunas. Kamar yang checkout langsung siap untuk tamu
+          berikutnya.
+        </p>
+      )}
+      {error ? (
+        <p className={styles.checkoutDue} role="alert">
+          {error}
+        </p>
+      ) : null}
+    </ActionDialog>
+  );
+}
+
 function StayPanel({
   initialReservationRoomId,
   initialStayAction,
@@ -3131,6 +3554,7 @@ function StayPanel({
   onChanged,
   onOpenPayment,
   onOpenAllocation,
+  onBackToBookings,
 }: {
   initialReservationRoomId: string;
   initialStayAction: string;
@@ -3140,7 +3564,9 @@ function StayPanel({
   onChanged: () => Promise<void>;
   onOpenPayment: (booking: Booking) => void;
   onOpenAllocation: (booking: Booking, room: RoomLine) => void;
+  onBackToBookings: () => void;
 }) {
+  const checkInFinished = useRef(false);
   const [reservationRoomId, setReservationRoomId] = useState(
     initialReservationRoomId,
   );
@@ -3149,9 +3575,22 @@ function StayPanel({
       ? initialStayAction
       : "MARK_DUE_IN",
   );
-  const [wizardOpen, setWizardOpen] = useState(
-    Boolean(initialReservationRoomId) && initialStayAction === "CHECK_IN",
-  );
+  const [checkIn, setCheckIn] = useState<{
+    booking: Booking;
+    rooms: WizardRoom[];
+    reuse: WizardReuseSource | null;
+  } | null>(() => {
+    if (!initialReservationRoomId || initialStayAction !== "CHECK_IN") return null;
+    const initial = stays.find(
+      ({ room }) => room.reservationRoomId === initialReservationRoomId,
+    );
+    if (!initial || !roomAwaitsArrival(initial.room)) return null;
+    const rooms = checkInRooms(initial.booking, roomMaster);
+    return rooms.length
+      ? { booking: initial.booking, rooms, reuse: checkInReuseSource(initial.booking) }
+      : null;
+  });
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [stayReason, setStayReason] = useState("");
   const [moveRoomUnitId, setMoveRoomUnitId] = useState("");
   const [moveReason, setMoveReason] = useState("");
@@ -3185,13 +3624,39 @@ function StayPanel({
     moveEffectiveOn,
     selected?.room.checkoutDate,
   );
-  const canStartCheckIn =
-    Boolean(selectedRoomUnit) &&
-    ["", "NOT_STARTED", "DUE_IN", "NO_SHOW"].includes(
-      selected?.room.stayStatus ?? "",
-    );
+  const arrivalCount = selected
+    ? selected.booking.rooms.filter(
+        (room) => roomAwaitsArrival(room) && room.roomUnitId,
+      ).length
+    : 0;
+  const unallocatedCount = selected
+    ? selected.booking.rooms.filter(
+        (room) => roomAwaitsArrival(room) && !room.roomUnitId,
+      ).length
+    : 0;
+  const canStartCheckIn = arrivalCount > 0;
+  const inHouseRooms = (selected?.booking.rooms ?? []).filter(
+    (room) => roomHasActiveStay(room) && room.roomStayId,
+  );
+  const checkoutBalanceOpen =
+    Math.abs(Number(selected?.booking.folioBalanceIdr ?? 0)) >= 0.5;
+  const isGroupCheckout = action === "CHECK_OUT" && inHouseRooms.length > 0;
+  function openCheckIn() {
+    if (!selected) return;
+    const rooms = checkInRooms(selected.booking, roomMaster);
+    if (rooms.length)
+      setCheckIn({
+        booking: selected.booking,
+        rooms,
+        reuse: checkInReuseSource(selected.booking),
+      });
+  }
   async function transition(event: React.FormEvent) {
     event.preventDefault();
+    if (isGroupCheckout) {
+      setCheckoutOpen(true);
+      return;
+    }
     if (!selectedRoomStayId) return;
     try {
       await mutate("/api/staff/stays", {
@@ -3290,7 +3755,8 @@ function StayPanel({
                     ? "CHECK_OUT"
                     : "MARK_DUE_IN",
                 );
-                setWizardOpen(false);
+                setCheckIn(null);
+                setCheckoutOpen(false);
                 setMoveRoomUnitId("");
                 setMoveReason("");
               }}
@@ -3360,12 +3826,19 @@ function StayPanel({
             {canStartCheckIn ? (
               <button
                 className={styles.primaryButton}
-                onClick={() => setWizardOpen(true)}
+                onClick={openCheckIn}
                 type="button"
               >
-                Mulai check-in
+                {arrivalCount > 1 ? `Check-in ${arrivalCount} kamar` : "Mulai check-in"}
               </button>
-            ) : selected && roomHasActiveStay(selected.room) ? (
+            ) : null}
+            {unallocatedCount ? (
+              <small className={styles.formHint}>
+                {unallocatedCount} kamar di booking ini belum dialokasikan.
+                Alokasikan dulu agar kamar fisik terkunci, lalu check-in
+                bersama kamar lainnya.
+              </small>
+            ) : !canStartCheckIn && selected && roomHasActiveStay(selected.room) ? (
               <small className={styles.formHint}>
                 Tamu ini sudah check-in. Gunakan Checkout & no-show atau Pindah
                 kamar di bawah.
@@ -3409,14 +3882,15 @@ function StayPanel({
           <button
             className={styles.primaryButton}
             disabled={
-              !selectedRoomStayId ||
-              !selected?.room.roomUnitId ||
-              (action === "CHECK_OUT" &&
-                Math.abs(Number(selected?.booking.folioBalanceIdr ?? 0)) >= 0.5)
+              isGroupCheckout
+                ? false
+                : !selectedRoomStayId ||
+                  !selected?.room.roomUnitId ||
+                  (action === "CHECK_OUT" && checkoutBalanceOpen)
             }
             type="submit"
           >
-            Proses status
+            {isGroupCheckout ? "Checkout kamar" : "Proses status"}
           </button>
           {action === "CHECK_OUT" &&
           Math.abs(Number(selected?.booking.folioBalanceIdr ?? 0)) >= 0.5 ? (
@@ -3651,30 +4125,37 @@ function StayPanel({
           </div>
         </div>
       </ActionDialog>
-      {wizardOpen && canStartCheckIn && selected && selectedRoomUnit ? (
+      <CheckoutDialog
+        booking={checkoutOpen && selected ? selected.booking : null}
+        onClose={() => setCheckoutOpen(false)}
+        onDone={async (message) => {
+          setNotice({ tone: "success", message });
+          await onChanged();
+        }}
+        onPayment={onOpenPayment}
+        roomMaster={roomMaster}
+      />
+      {checkIn ? (
         <CheckInWizard
-          adults={selected.room.adults}
-          allocatedUnit={selectedRoomUnit}
-          availableUnits={[]}
-          balanceIdr={Number(selected.booking.folioBalanceIdr ?? 0)}
-          bookingCode={selected.booking.bookingCode}
-          capturedTypes={(selected.room.registrationItems ?? [])
-            .filter((item) => item.outcome === "CAPTURED")
-            .map((item) => item.captureType)}
-          checkInDate={selected.room.checkInDate}
-          checkoutDate={selected.room.checkoutDate}
-          childCount={selected.room.children}
-          guestName={selected.booking.bookerName}
-          key={selected.room.reservationRoomId}
+          balanceIdr={Number(checkIn.booking.folioBalanceIdr ?? 0)}
+          bookingCode={checkIn.booking.bookingCode}
+          guestName={checkIn.booking.bookerName}
+          key={checkIn.booking.id}
           mutate={mutate}
-          onClose={() => setWizardOpen(false)}
+          onClose={() => {
+            setCheckIn(null);
+            if (checkInFinished.current) {
+              checkInFinished.current = false;
+              onBackToBookings();
+            }
+          }}
           onCompleted={async (message) => {
+            checkInFinished.current = true;
             setNotice({ tone: "success", message });
             await onChanged();
           }}
-          reservationRoomId={selected.room.reservationRoomId}
-          roomStayId={selected.room.roomStayId}
-          roomTypeName={selectedRoomType?.nameId ?? "Kamar"}
+          reuseSource={checkIn.reuse}
+          rooms={checkIn.rooms}
         />
       ) : null}
     </div>
@@ -3707,6 +4188,9 @@ function FolioPanel({
   const [destination, setDestination] = useState("");
   const [documents, setDocuments] = useState<FolioDocument[]>([]);
   const [checkingDocumentId, setCheckingDocumentId] = useState("");
+  const [emailDocument, setEmailDocument] = useState<FolioDocument | null>(null);
+  const [emailTo, setEmailTo] = useState("");
+  const [sendingEmail, setSendingEmail] = useState(false);
   const selectedBooking = bookings.find(
     (booking) => booking.folioId === folioId,
   );
@@ -3796,6 +4280,32 @@ function FolioPanel({
       });
     } finally {
       setCheckingDocumentId("");
+    }
+  }
+
+  async function sendDocumentEmail() {
+    if (!emailDocument || sendingEmail) return;
+    const to = emailTo.trim();
+    setSendingEmail(true);
+    try {
+      await mutate(`/api/staff/financial-documents/${emailDocument.documentId}`, {
+        action: "SEND_EMAIL",
+        recipientEmail: to,
+      });
+      setNotice({
+        tone: "success",
+        message: `${human(emailDocument.documentType)} ${
+          emailDocument.documentNumber ?? ""
+        } sedang dikirim ke ${to}.`,
+      });
+      setEmailDocument(null);
+    } catch (error) {
+      setNotice({
+        tone: "error",
+        message: error instanceof Error ? error.message : "Email gagal dikirim.",
+      });
+    } finally {
+      setSendingEmail(false);
     }
   }
 
@@ -4028,21 +4538,10 @@ function FolioPanel({
                 onChange={(event) => setRecipientName(event.target.value)}
               />
             </label>
-            {documentType === "INVOICE" ? (
-              <label>
-                Email penerima invoice
-                <input
-                  type="email"
-                  value={recipientEmail}
-                  onChange={(event) => setRecipientEmail(event.target.value)}
-                />
-              </label>
-            ) : (
-              <p className={styles.inlineHint}>
-                Dokumen ini hanya dibuat sebagai PDF. Pengiriman email hanya
-                tersedia untuk invoice.
-              </p>
-            )}
+            <p className={styles.inlineHint}>
+              Dokumen diterbitkan sebagai PDF tanpa dikirim otomatis. Kirim ke
+              tamu lewat tombol Kirim email di daftar dokumen.
+            </p>
           </div>
           <button
             className={styles.primaryButton}
@@ -4104,16 +4603,32 @@ function FolioPanel({
                   <small>{formatIdr(document.totalIdr)}</small>
                 </div>
                 {document.ready ? (
-                  <a
-                    className={styles.documentPrintButton}
-                    href={`/api/staff/financial-documents/${document.documentId}`}
-                    rel="noreferrer"
-                    target="_blank"
-                  >
-                    {document.documentStatus === "ISSUED"
-                      ? "Buka & print PDF"
-                      : "Buka arsip PDF"}
-                  </a>
+                  <div className={styles.documentPrintActions}>
+                    {document.documentStatus === "ISSUED" ? (
+                      <button
+                        className={styles.secondaryButton}
+                        onClick={() => {
+                          setEmailTo(
+                            recipientEmail || selectedBooking?.bookerEmail || "",
+                          );
+                          setEmailDocument(document);
+                        }}
+                        type="button"
+                      >
+                        Kirim email
+                      </button>
+                    ) : null}
+                    <a
+                      className={styles.documentPrintButton}
+                      href={`/api/staff/financial-documents/${document.documentId}`}
+                      rel="noreferrer"
+                      target="_blank"
+                    >
+                      {document.documentStatus === "ISSUED"
+                        ? "Buka & print PDF"
+                        : "Buka arsip PDF"}
+                    </a>
+                  </div>
                 ) : (
                   <button
                     className={styles.secondaryButton}
@@ -4137,6 +4652,29 @@ function FolioPanel({
           )}
         </div>
       </section>
+      <ActionDialog
+        confirmDisabled={
+          sendingEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(emailTo.trim())
+        }
+        confirmLabel={sendingEmail ? "Mengirim…" : "Kirim email"}
+        description={`PDF ${emailDocument?.documentNumber ?? ""} akan dikirim sebagai lampiran.`}
+        onCancel={() => {
+          if (!sendingEmail) setEmailDocument(null);
+        }}
+        onConfirm={() => void sendDocumentEmail()}
+        open={Boolean(emailDocument)}
+        title={`Kirim ${emailDocument ? human(emailDocument.documentType).toLowerCase() : "dokumen"} lewat email`}
+      >
+        <label className={styles.fieldGroup}>
+          <span>Email penerima</span>
+          <input
+            autoComplete="email"
+            onChange={(event) => setEmailTo(event.target.value)}
+            type="email"
+            value={emailTo}
+          />
+        </label>
+      </ActionDialog>
       <section className={styles.formCard}>
         <div className={styles.panelHeader}>
           <h2>Biaya kerusakan</h2>

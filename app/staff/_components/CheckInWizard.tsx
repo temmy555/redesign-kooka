@@ -13,22 +13,40 @@ export type WizardRoomUnit = {
   occupancyStatus?: string | null;
 };
 
+/** One room line of the booking that can be checked in from the wizard. */
+export type WizardRoom = {
+  reservationRoomId: string;
+  roomStayId: string | null;
+  roomTypeName: string;
+  checkInDate: string;
+  checkoutDate: string;
+  adults: number;
+  childCount: number;
+  allocatedUnit: WizardRoomUnit | null;
+  availableUnits: WizardRoomUnit[];
+  capturedTypes: string[];
+};
+
+/** A room of the same booking that already checked in with identity/signature. */
+export type WizardReuseSource = {
+  roomStayId: string;
+  roomNumber: string | null;
+  identityLabel: string | null;
+  hasIdentity: boolean;
+  hasSignature: boolean;
+};
+
 type CaptureType = "IDENTITY_DOCUMENT" | "SIGNATURE";
 type IdMode = "photo" | "refused" | "skip";
 type SignatureMode = "sign" | "refused" | "skip";
+type ExtraIdentity = { file: File | null; type: string; number: string; name: string };
 type Mutate = (
   endpoint: string,
   body: Record<string, unknown>,
 ) => Promise<Record<string, unknown>>;
 
-const steps = [
-  { label: "Kamar", sub: "Pilih nomor" },
-  { label: "Identitas", sub: "Foto KTP" },
-  { label: "Tanda tangan", sub: "Oleh tamu" },
-  { label: "Check-in", sub: "Periksa & simpan" },
-] as const;
-
 const identityTypes = ["KTP", "Paspor", "SIM", "KITAS"];
+const emptyExtra: ExtraIdentity = { file: null, type: "KTP", number: "", name: "" };
 
 export function roomIsOccupied(unit: WizardRoomUnit | undefined | null) {
   return unit?.occupancyStatus === "OCCUPIED";
@@ -67,6 +85,11 @@ function formatIdr(value: number) {
   return `Rp ${Math.round(value).toLocaleString("id-ID")}`;
 }
 
+function joinRooms(names: string[]) {
+  if (names.length <= 1) return names.join("");
+  return `${names.slice(0, -1).join(", ")} dan ${names[names.length - 1]}`;
+}
+
 function usePreview(file: File | null) {
   const url = useMemo(() => (file ? URL.createObjectURL(file) : ""), [file]);
   useEffect(() => () => {
@@ -95,76 +118,69 @@ async function uploadCapture(file: File, purpose: CaptureType) {
 export default function CheckInWizard({
   bookingCode,
   guestName,
-  roomTypeName,
-  checkInDate,
-  checkoutDate,
-  adults,
-  childCount,
   balanceIdr,
-  reservationRoomId,
-  roomStayId,
-  allocatedUnit,
-  availableUnits,
-  capturedTypes,
+  rooms,
+  reuseSource,
   mutate,
   onClose,
   onCompleted,
 }: {
   bookingCode: string;
   guestName: string;
-  roomTypeName: string;
-  checkInDate: string;
-  checkoutDate: string;
-  adults: number;
-  childCount: number;
   balanceIdr: number;
-  reservationRoomId: string;
-  roomStayId: string | null;
-  allocatedUnit: WizardRoomUnit | null;
-  availableUnits: WizardRoomUnit[];
-  capturedTypes: string[];
+  rooms: WizardRoom[];
+  reuseSource: WizardReuseSource | null;
   mutate: Mutate;
   onClose: () => void;
   onCompleted: (message: string) => Promise<void>;
 }) {
+  const multi = rooms.length > 1;
   const [step, setStep] = useState(1);
-  const [unitId, setUnitId] = useState(allocatedUnit?.id ?? "");
+  const [included, setIncluded] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(rooms.map((room) => [room.reservationRoomId, true])),
+  );
+  const [unitIds, setUnitIds] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      rooms.map((room) => [room.reservationRoomId, room.allocatedUnit?.id ?? ""]),
+    ),
+  );
+  const [reuse, setReuse] = useState(Boolean(reuseSource));
+  const allHave = (type: string) =>
+    rooms.every((room) => room.capturedTypes.includes(type));
   const [idMode, setIdMode] = useState<IdMode>(
-    capturedTypes.includes("IDENTITY_DOCUMENT") ? "skip" : "photo",
+    allHave("IDENTITY_DOCUMENT") ? "skip" : "photo",
   );
   const [idFile, setIdFile] = useState<File | null>(null);
   const [idType, setIdType] = useState("KTP");
   const [idNumber, setIdNumber] = useState("");
   const [idReason, setIdReason] = useState("");
+  const [perRoom, setPerRoom] = useState(false);
+  const [extraIds, setExtraIds] = useState<Record<string, ExtraIdentity>>({});
   const [signatureMode, setSignatureMode] = useState<SignatureMode>("sign");
   const [signatureFile, setSignatureFile] = useState<File | null>(null);
   const [signatureReason, setSignatureReason] = useState("");
   const [note, setNote] = useState("");
-  const [camera, setCamera] = useState(false);
+  const [cameraTarget, setCameraTarget] = useState("");
   const [signing, setSigning] = useState(false);
   const [saving, setSaving] = useState(false);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
-  const [done, setDone] = useState("");
-  const saved = useRef<{ stayId: string | null; captured: Set<string> }>({
-    stayId: roomStayId,
-    captured: new Set(),
+  const [done, setDone] = useState<{ title: string; text: string } | null>(null);
+  const saved = useRef<{
+    rooms: Record<string, { stayId: string | null; steps: Set<string> }>;
+    files: Record<string, string>;
+  }>({
+    rooms: Object.fromEntries(
+      rooms.map((room) => [
+        room.reservationRoomId,
+        { stayId: room.roomStayId, steps: new Set<string>() },
+      ]),
+    ),
+    files: {},
   });
   const mainRef = useRef<HTMLElement>(null);
   const idPreview = usePreview(idFile);
   const signaturePreview = usePreview(signatureFile);
-
-  // Vacant rooms first so an occupied room is never the obvious pick.
-  const units = allocatedUnit
-    ? [allocatedUnit]
-    : [...availableUnits].sort(
-        (a, b) => Number(roomIsOccupied(a)) - Number(roomIsOccupied(b)),
-      );
-  const unit = units.find((entry) => entry.id === unitId);
-  const occupied = roomIsOccupied(unit);
-  const needsOverride = Boolean(unit) && !occupied && !roomIsReady(unit);
-  const idAlreadySaved = capturedTypes.includes("IDENTITY_DOCUMENT");
-  const signatureAlreadySaved = capturedTypes.includes("SIGNATURE");
 
   useEffect(() => {
     const previous = document.body.style.overflow;
@@ -178,114 +194,219 @@ export default function CheckInWizard({
     mainRef.current?.scrollTo({ top: 0 });
   }, [step]);
 
+  const selected = rooms.filter((room) => included[room.reservationRoomId]);
+  const later = rooms.filter((room) => !included[room.reservationRoomId]);
+  const unitFor = (room: WizardRoom) => {
+    const id = unitIds[room.reservationRoomId];
+    return (
+      (room.allocatedUnit?.id === id ? room.allocatedUnit : null) ??
+      room.availableUnits.find((unit) => unit.id === id) ??
+      null
+    );
+  };
+  // Units already held by another line of this booking cannot be picked twice.
+  const heldElsewhere = (room: WizardRoom, unitId: string) =>
+    rooms.some(
+      (other) =>
+        other.reservationRoomId !== room.reservationRoomId &&
+        (other.allocatedUnit?.id === unitId ||
+          (included[other.reservationRoomId] &&
+            unitIds[other.reservationRoomId] === unitId)),
+    );
+  const roomReady = (room: WizardRoom) => roomIsReady(unitFor(room));
+  const roomNames = selected.map(
+    (room) => `Kamar ${unitFor(room)?.roomNumber ?? "?"}`,
+  );
+  const idAlreadySaved = selected.length > 0 &&
+    selected.every((room) => room.capturedTypes.includes("IDENTITY_DOCUMENT"));
+  const signatureAlreadySaved = selected.length > 0 &&
+    selected.every((room) => room.capturedTypes.includes("SIGNATURE"));
+  const extraFor = (room: WizardRoom): ExtraIdentity | undefined =>
+    perRoom ? extraIds[room.reservationRoomId] : undefined;
+
   const identityValid =
     idMode === "skip" ||
     (idMode === "photo"
-      ? Boolean(idFile) && idNumber.trim().length >= 6
+      ? Boolean(idFile) &&
+        idNumber.trim().length >= 6 &&
+        selected.every((room) => {
+          const extra = extraFor(room);
+          return !extra || (Boolean(extra.file) && extra.number.trim().length >= 6);
+        })
       : idReason.trim().length >= 3);
   const signatureValid =
     signatureMode === "sign"
       ? Boolean(signatureFile) || signatureAlreadySaved
       : signatureMode === "skip" || signatureReason.trim().length >= 3;
+  const roomsValid = selected.length > 0 && selected.every(roomReady);
   const canContinue =
     step === 1
-      ? Boolean(unit)
+      ? roomsValid
       : step === 2
         ? identityValid
         : step === 3
           ? signatureValid
-          : step === 4
-            ? !occupied && (!needsOverride || note.trim().length >= 5)
-            : true;
+          : roomsValid;
+
+  const steps = [
+    { label: "Kamar", sub: multi ? "Semua kamar" : "Nomor kamar" },
+    { label: "Identitas", sub: reuse ? "Dipakai ulang" : multi ? "Sekali saja" : "Foto KTP" },
+    { label: "Tanda tangan", sub: reuse ? "Dipakai ulang" : multi ? "Sekali saja" : "Oleh tamu" },
+    { label: "Check-in", sub: multi ? "Semua sekaligus" : "Periksa & simpan" },
+  ];
+
+  async function fileId(key: string, file: File, type: CaptureType) {
+    const cached = saved.current.files[key];
+    if (cached) return cached;
+    const id = await uploadCapture(file, type);
+    saved.current.files[key] = id;
+    return id;
+  }
 
   async function capture(
-    stayId: string | null,
+    room: WizardRoom,
     type: CaptureType,
     outcome: "CAPTURED" | "DECLINED" | "SKIPPED",
-    options: { file?: File | null; reason?: string; identity?: object },
+    options: { fileId?: string; reason?: string; identity?: object },
   ) {
-    if (saved.current.captured.has(type)) return;
-    const fileId = options.file
-      ? await uploadCapture(options.file, type)
-      : undefined;
-    await mutate("/api/staff/stays", {
+    const state = saved.current.rooms[room.reservationRoomId]!;
+    if (state.steps.has(type)) return;
+    const result = await mutate("/api/staff/stays", {
       action: "CAPTURE_CHECKIN",
-      roomStayId: stayId ?? undefined,
-      reservationRoomId,
+      roomStayId: state.stayId ?? undefined,
+      reservationRoomId: room.reservationRoomId,
       captureType: type,
       outcome,
-      fileId,
+      fileId: options.fileId,
       reason: options.reason,
       identity: options.identity,
     });
-    saved.current.captured.add(type);
+    if (!state.stayId && result.roomStayId) state.stayId = String(result.roomStayId);
+    state.steps.add(type);
+  }
+
+  async function registerRoom(room: WizardRoom) {
+    const state = saved.current.rooms[room.reservationRoomId]!;
+    if (reuse && reuseSource) {
+      if (state.steps.has("COPY")) return;
+      const result = await mutate("/api/staff/stays", {
+        action: "COPY_CHECKIN_CAPTURES",
+        sourceRoomStayId: reuseSource.roomStayId,
+        roomStayId: state.stayId ?? undefined,
+        reservationRoomId: room.reservationRoomId,
+      });
+      if (!state.stayId && result.roomStayId) state.stayId = String(result.roomStayId);
+      state.steps.add("COPY");
+      return;
+    }
+    const extra = extraFor(room);
+    if (idMode === "photo" && extra?.file) {
+      await capture(room, "IDENTITY_DOCUMENT", "CAPTURED", {
+        fileId: await fileId(`id:${room.reservationRoomId}`, extra.file, "IDENTITY_DOCUMENT"),
+        identity: {
+          type: extra.type,
+          number: extra.number.trim(),
+          nameOnIdentity: extra.name.trim() || undefined,
+        },
+      });
+    } else if (idMode === "photo" && idFile) {
+      await capture(room, "IDENTITY_DOCUMENT", "CAPTURED", {
+        fileId: await fileId("id", idFile, "IDENTITY_DOCUMENT"),
+        identity: { type: idType, number: idNumber.trim() },
+      });
+    } else if (idMode === "refused") {
+      await capture(room, "IDENTITY_DOCUMENT", "DECLINED", {
+        reason: idReason.trim(),
+      });
+    } else if (!room.capturedTypes.includes("IDENTITY_DOCUMENT")) {
+      await capture(room, "IDENTITY_DOCUMENT", "SKIPPED", {
+        reason: idReason.trim() || "Dilewati saat check-in",
+      });
+    }
+    if (signatureMode === "sign" && signatureFile) {
+      await capture(room, "SIGNATURE", "CAPTURED", {
+        fileId: await fileId("signature", signatureFile, "SIGNATURE"),
+      });
+    } else if (signatureMode === "refused") {
+      await capture(room, "SIGNATURE", "DECLINED", {
+        reason: signatureReason.trim(),
+      });
+    } else if (
+      signatureMode === "skip" &&
+      !room.capturedTypes.includes("SIGNATURE")
+    ) {
+      await capture(room, "SIGNATURE", "SKIPPED", {
+        reason: signatureReason.trim() || "Dilewati saat check-in",
+      });
+    }
   }
 
   async function submit() {
-    if (!unit || saving) return;
+    if (!roomsValid || saving) return;
     setSaving(true);
     setError("");
     try {
-      let stayId = saved.current.stayId;
-      if (!allocatedUnit && !saved.current.captured.has("ASSIGN")) {
-        setProgress("Mengalokasikan nomor kamar…");
-        const result = await mutate("/api/staff/room-board", {
-          action: "ASSIGN",
-          reservationRoomId,
-          roomUnitId: unit.id,
-          reason: "Alokasi nomor kamar saat check-in",
-        });
-        stayId = String(result.roomStayId ?? stayId ?? "") || null;
-        saved.current.stayId = stayId;
-        saved.current.captured.add("ASSIGN");
+      for (const room of selected) {
+        const state = saved.current.rooms[room.reservationRoomId]!;
+        const unit = unitFor(room)!;
+        if (!room.allocatedUnit && !state.steps.has("ASSIGN")) {
+          setProgress(`Mengalokasikan Kamar ${unit.roomNumber}…`);
+          const result = await mutate("/api/staff/room-board", {
+            action: "ASSIGN",
+            reservationRoomId: room.reservationRoomId,
+            roomUnitId: unit.id,
+            reason: "Alokasi nomor kamar saat check-in",
+          });
+          state.stayId = String(result.roomStayId ?? state.stayId ?? "") || null;
+          state.steps.add("ASSIGN");
+        }
       }
-      if (idMode === "photo" && idFile) {
-        setProgress("Menyimpan foto identitas…");
-        await capture(stayId, "IDENTITY_DOCUMENT", "CAPTURED", {
-          file: idFile,
-          identity: { type: idType, number: idNumber.trim() },
-        });
-      } else if (idMode === "refused") {
-        setProgress("Mencatat identitas…");
-        await capture(stayId, "IDENTITY_DOCUMENT", "DECLINED", {
-          reason: idReason.trim(),
-        });
-      } else if (!idAlreadySaved) {
-        await capture(stayId, "IDENTITY_DOCUMENT", "SKIPPED", {
-          reason: idReason.trim() || "Dilewati saat check-in",
-        });
+      for (const room of selected) {
+        setProgress(
+          reuse
+            ? `Memakai ulang identitas untuk Kamar ${unitFor(room)?.roomNumber}…`
+            : `Menyimpan identitas & tanda tangan Kamar ${unitFor(room)?.roomNumber}…`,
+        );
+        await registerRoom(room);
       }
-      if (signatureMode === "sign" && signatureFile) {
-        setProgress("Menyimpan tanda tangan…");
-        await capture(stayId, "SIGNATURE", "CAPTURED", {
-          file: signatureFile,
-        });
-      } else if (signatureMode === "refused") {
-        await capture(stayId, "SIGNATURE", "DECLINED", {
-          reason: signatureReason.trim(),
-        });
-      } else if (signatureMode === "skip" && !signatureAlreadySaved) {
-        await capture(stayId, "SIGNATURE", "SKIPPED", {
-          reason: signatureReason.trim() || "Dilewati saat check-in",
-        });
-      }
-      if (!stayId)
-        throw new Error("Data masa inap belum tersedia. Muat ulang data lalu coba lagi.");
-      setProgress("Memproses check-in…");
       const trimmed = note.trim();
-      await mutate("/api/staff/stays", {
-        action: "CHECK_IN",
-        roomStayId: stayId,
-        overrideReadiness: needsOverride,
-        reason:
-          trimmed.length >= 3
-            ? trimmed
-            : trimmed
-              ? `Check-in oleh Front Office: ${trimmed}`
-              : "Check-in oleh Front Office",
+      const reason =
+        trimmed.length >= 3
+          ? trimmed
+          : trimmed
+            ? `Check-in oleh Front Office: ${trimmed}`
+            : selected.length > 1
+              ? "Check-in grup oleh Front Office"
+              : "Check-in oleh Front Office";
+      for (const room of selected) {
+        const state = saved.current.rooms[room.reservationRoomId]!;
+        if (state.steps.has("CHECK_IN")) continue;
+        if (!state.stayId)
+          throw new Error(
+            "Data masa inap belum tersedia. Muat ulang data lalu coba lagi.",
+          );
+        setProgress(`Check-in Kamar ${unitFor(room)?.roomNumber}…`);
+        await mutate("/api/staff/stays", {
+          action: "CHECK_IN",
+          roomStayId: state.stayId,
+          overrideReadiness: false,
+          reason,
+        });
+        state.steps.add("CHECK_IN");
+      }
+      const names = joinRooms(roomNames);
+      setDone({
+        title:
+          selected.length > 1
+            ? `${selected.length} kamar sudah check-in`
+            : `${guestName} sudah check-in`,
+        text:
+          `${names} sekarang ditempati ${guestName}.` +
+          (later.length
+            ? ` ${later.length} kamar menyusul; saat tamunya datang, identitas dan tanda tangan bisa dipakai ulang.`
+            : ""),
       });
-      setDone(`Kamar ${unit.roomNumber} sekarang ditempati ${guestName}.`);
-      await onCompleted(`${guestName} berhasil check-in di Kamar ${unit.roomNumber}.`);
+      await onCompleted(`${guestName} berhasil check-in di ${names}.`);
     } catch (caught) {
       setError(
         caught instanceof Error ? caught.message : "Check-in belum dapat diproses.",
@@ -298,49 +419,75 @@ export default function CheckInWizard({
 
   function next() {
     if (!canContinue) return;
-    if (step === steps.length) void submit();
-    else setStep(step + 1);
+    if (step === 4) void submit();
+    else setStep(reuse && step === 1 ? 4 : step + 1);
+  }
+
+  function back() {
+    setStep(reuse && step === 4 ? 1 : step - 1);
   }
 
   const balanceOutstanding = Math.abs(balanceIdr) >= 0.5;
+  const extraCount = selected.filter((room) => extraFor(room)?.file).length;
   const summary = [
+    ...selected.map((room) => {
+      const unit = unitFor(room);
+      return {
+        key: room.reservationRoomId,
+        label: room.roomTypeName,
+        value: unit ? `Kamar ${unit.roomNumber}` : "-",
+        ok: roomReady(room),
+      };
+    }),
+    ...later.map((room) => ({
+      key: room.reservationRoomId,
+      label: room.roomTypeName,
+      value: "Menyusul",
+      ok: false,
+    })),
     {
-      label: "Nomor kamar",
-      value: unit
-        ? `Kamar ${unit.roomNumber} · ${roomStatusLabel(unit).toLocaleLowerCase("id-ID")}`
-        : "-",
-      ok: roomIsReady(unit),
-    },
-    {
+      key: "identity",
       label: "Identitas",
-      value:
-        idMode === "photo"
-          ? `${idType} •••• ${idNumber.slice(-4) || "----"}`
+      value: reuse
+        ? `${reuseSource?.identityLabel ?? "Identitas"} · dipakai ulang`
+        : idMode === "photo"
+          ? `${idType} •••• ${idNumber.slice(-4) || "----"}${
+              extraCount ? ` · +${extraCount} identitas lain` : multi ? " · semua kamar" : ""
+            }`
           : idMode === "refused"
             ? "Tamu menolak"
             : idAlreadySaved
               ? "Sudah tersimpan sebelumnya"
               : "Dilewati",
-      ok: idMode === "photo" || idAlreadySaved,
+      ok: reuse || idMode === "photo" || idAlreadySaved,
     },
     {
+      key: "signature",
       label: "Tanda tangan",
-      value:
-        signatureMode === "refused"
+      value: reuse
+        ? reuseSource?.hasSignature
+          ? "Dipakai ulang"
+          : "Tidak ada"
+        : signatureMode === "refused"
           ? "Tamu menolak"
           : signatureMode === "skip"
             ? signatureAlreadySaved
               ? "Sudah tersimpan sebelumnya"
               : "Dilewati"
             : signatureFile
-            ? "Sudah ditandatangani"
-            : "Sudah tersimpan sebelumnya",
+              ? multi
+                ? `1 tanda tangan · ${selected.length} kamar`
+                : "Sudah ditandatangani"
+              : "Sudah tersimpan sebelumnya",
       ok:
-        signatureMode === "sign" ||
-        (signatureMode === "skip" && signatureAlreadySaved),
+        reuse
+          ? Boolean(reuseSource?.hasSignature)
+          : signatureMode === "sign" ||
+            (signatureMode === "skip" && signatureAlreadySaved),
     },
     {
-      label: "Sisa tagihan",
+      key: "balance",
+      label: "Sisa tagihan booking",
       value: formatIdr(balanceIdr),
       ok: !balanceOutstanding,
     },
@@ -348,6 +495,12 @@ export default function CheckInWizard({
 
   const pill = (active: boolean) =>
     `${styles.pill} ${active ? styles.pillActive : ""}`;
+  const cameraRoom = rooms.find((room) => room.reservationRoomId === cameraTarget);
+  const first = rooms[0]!;
+  const checkInDate = rooms.reduce((min, room) => (room.checkInDate < min ? room.checkInDate : min), first.checkInDate);
+  const checkoutDate = rooms.reduce((max, room) => (room.checkoutDate > max ? room.checkoutDate : max), first.checkoutDate);
+  const adults = rooms.reduce((sum, room) => sum + room.adults, 0);
+  const childCount = rooms.reduce((sum, room) => sum + room.childCount, 0);
 
   return createPortal(
     <div
@@ -358,11 +511,12 @@ export default function CheckInWizard({
     >
       <header className={styles.header}>
         <div>
-          <p>Front Office · Check-in tamu</p>
+          <p>Front Office · {multi ? "Check-in grup" : "Check-in tamu"}</p>
           <h2 id="checkin-wizard-title">{guestName}</h2>
           <p>
-            {bookingCode} · {roomTypeName} · {formatDate(checkInDate)}–
-            {formatDate(checkoutDate)} · {adults} dewasa
+            {bookingCode} ·{" "}
+            {multi ? `${rooms.length} kamar` : first.roomTypeName} ·{" "}
+            {formatDate(checkInDate)}–{formatDate(checkoutDate)} · {adults} dewasa
             {childCount ? ` · ${childCount} anak` : ""}
           </p>
         </div>
@@ -381,7 +535,11 @@ export default function CheckInWizard({
         {steps.map((entry, index) => {
           const number = index + 1;
           const state =
-            done || number < step ? "done" : number === step ? "now" : "todo";
+            done || number < step || (reuse && (number === 2 || number === 3))
+              ? "done"
+              : number === step
+                ? "now"
+                : "todo";
           return (
             <div
               aria-current={state === "now" ? "step" : undefined}
@@ -405,10 +563,10 @@ export default function CheckInWizard({
         {done ? (
           <div className={styles.done}>
             <span aria-hidden="true">✓</span>
-            <h3>{guestName} sudah check-in</h3>
-            <p>{done}</p>
+            <h3>{done.title}</h3>
+            <p>{done.text}</p>
             <button className={styles.secondary} onClick={onClose} type="button">
-              Kembali ke Front Office
+              Kembali ke Daftar Booking
             </button>
           </div>
         ) : null}
@@ -426,64 +584,143 @@ export default function CheckInWizard({
                   </dd>
                 </div>
                 <div>
-                  <dt>Tipe kamar</dt>
-                  <dd>{roomTypeName}</dd>
+                  <dt>{multi ? "Kamar dipesan" : "Tipe kamar"}</dt>
+                  <dd>
+                    {rooms.map((room) => (
+                      <span className={styles.factLine} key={room.reservationRoomId}>
+                        {room.roomTypeName}
+                      </span>
+                    ))}
+                  </dd>
                 </div>
                 <div>
                   <dt>Sisa tagihan</dt>
                   <dd data-warning={balanceOutstanding}>{formatIdr(balanceIdr)}</dd>
                 </div>
               </dl>
-            </section>
-            <section>
-              <h3 className={styles.sectionTitle}>
-                {allocatedUnit ? "Nomor kamar" : "Pilih nomor kamar"}
-              </h3>
-              <p className={styles.muted}>
-                {allocatedUnit
-                  ? "Nomor kamar sudah dialokasikan sebelumnya. Gunakan Pindah kamar bila perlu menggantinya."
-                  : `Hanya kamar ${roomTypeName} yang tersedia untuk seluruh masa inap.`}
-              </p>
-              {occupied && unit ? (
-                <p className={styles.warning}>
-                  Kamar {unit.roomNumber} masih ditempati tamu sebelumnya.
-                  Check-in baru bisa diproses setelah tamu tersebut checkout
-                  {allocatedUnit
-                    ? ". Gunakan Pindah kamar bila tamu perlu kamar lain sekarang."
-                    : ", atau pilih kamar lain."}
-                </p>
-              ) : null}
-              {units.length ? (
-                <div className={styles.roomGrid}>
-                  {units.map((entry) => (
-                    <button
-                      aria-pressed={entry.id === unitId}
-                      className={styles.roomTile}
-                      data-selected={entry.id === unitId}
-                      key={entry.id}
-                      onClick={() => setUnitId(entry.id)}
-                      type="button"
-                    >
-                      <strong>Kamar {entry.roomNumber}</strong>
-                      <span data-ready={roomIsReady(entry)}>
-                        {roomStatusLabel(entry)}
-                      </span>
-                    </button>
-                  ))}
+              {reuseSource ? (
+                <div className={styles.reuseBox}>
+                  <label className={styles.check}>
+                    <input
+                      checked={reuse}
+                      onChange={(event) => setReuse(event.target.checked)}
+                      type="checkbox"
+                    />
+                    Pakai ulang identitas &amp; tanda tangan
+                  </label>
+                  <small>
+                    Diambil saat check-in
+                    {reuseSource.roomNumber ? ` Kamar ${reuseSource.roomNumber}` : " sebelumnya"}
+                    {reuseSource.identityLabel ? ` · ${reuseSource.identityLabel}` : ""}.
+                  </small>
                 </div>
-              ) : (
-                <p className={styles.warning}>
-                  Tidak ada nomor kamar tipe ini yang tersedia untuk seluruh masa
-                  inap. Periksa Pantauan kamar atau hubungi housekeeping.
-                </p>
-              )}
-              {unit && !occupied && !roomIsReady(unit) ? (
-                <p className={styles.warning}>
-                  Kamar {unit.roomNumber} belum siap ditempati. Check-in tetap
-                  bisa dilakukan, tetapi alasannya wajib diisi di langkah
-                  terakhir.
-                </p>
               ) : null}
+            </section>
+            <section className={styles.stack}>
+              <div>
+                <h3 className={styles.sectionTitle}>
+                  {multi ? "Nomor kamar untuk setiap kamar" : "Nomor kamar"}
+                </h3>
+                {multi ? (
+                  <p className={styles.muted}>
+                    Hapus centang kamar yang tamunya belum datang. Kamar itu bisa
+                    di-check-in menyusul.
+                  </p>
+                ) : null}
+              </div>
+              {rooms.map((room) => {
+                const on = Boolean(included[room.reservationRoomId]);
+                const unit = unitFor(room);
+                const options = room.allocatedUnit
+                  ? [room.allocatedUnit]
+                  : [...room.availableUnits].sort(
+                      (a, b) => Number(!roomIsReady(a)) - Number(!roomIsReady(b)),
+                    );
+                return (
+                  <div
+                    className={styles.roomLine}
+                    data-off={!on}
+                    key={room.reservationRoomId}
+                  >
+                    <div className={styles.roomLineHead}>
+                      <div>
+                        <strong>{room.roomTypeName}</strong>
+                        <span>
+                          {" "}· {room.adults} dewasa
+                          {room.childCount ? ` · ${room.childCount} anak` : ""}
+                        </span>
+                      </div>
+                      {multi ? (
+                        <label className={styles.check}>
+                          <input
+                            checked={on}
+                            onChange={(event) =>
+                              setIncluded({
+                                ...included,
+                                [room.reservationRoomId]: event.target.checked,
+                              })
+                            }
+                            type="checkbox"
+                          />
+                          Check-in sekarang
+                        </label>
+                      ) : null}
+                    </div>
+                    {on ? (
+                      <>
+                        {options.length ? (
+                          <div className={styles.roomGrid}>
+                            {options.map((entry) => {
+                              const taken = heldElsewhere(room, entry.id);
+                              const usable = roomIsReady(entry) && !taken;
+                              return (
+                                <button
+                                  aria-pressed={entry.id === unit?.id}
+                                  className={styles.roomTile}
+                                  data-selected={entry.id === unit?.id}
+                                  disabled={!room.allocatedUnit && !usable}
+                                  key={entry.id}
+                                  onClick={() =>
+                                    setUnitIds({
+                                      ...unitIds,
+                                      [room.reservationRoomId]: entry.id,
+                                    })
+                                  }
+                                  type="button"
+                                >
+                                  <strong>Kamar {entry.roomNumber}</strong>
+                                  <span data-ready={roomIsReady(entry) && !taken}>
+                                    {taken ? "Dipilih kamar lain" : roomStatusLabel(entry)}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className={styles.warning}>
+                            Tidak ada nomor kamar tipe ini yang tersedia untuk
+                            seluruh masa inap. Periksa Pantauan kamar.
+                          </p>
+                        )}
+                        {room.allocatedUnit && !roomIsReady(room.allocatedUnit) ? (
+                          <p className={styles.warning}>
+                            Kamar {room.allocatedUnit.roomNumber}{" "}
+                            {roomIsOccupied(room.allocatedUnit)
+                              ? "masih ditempati tamu sebelumnya. Checkout tamu tersebut dulu"
+                              : "sedang dalam perawatan"}
+                            , atau gunakan Pindah kamar.
+                            {multi ? " Kamar lain tetap bisa check-in dengan menghapus centang kamar ini." : ""}
+                          </p>
+                        ) : null}
+                      </>
+                    ) : (
+                      <p className={styles.muted}>
+                        Menyusul. Check-in kamar ini saat tamunya datang.
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
             </section>
           </div>
         ) : null}
@@ -492,7 +729,7 @@ export default function CheckInWizard({
           <div className={styles.stack}>
             {idAlreadySaved ? (
               <p className={styles.info}>
-                Identitas tamu ini sudah tersimpan sebelumnya. Pilih Lewati bila
+                Identitas tamu sudah tersimpan sebelumnya. Pilih Lewati bila
                 tidak perlu diambil ulang.
               </p>
             ) : null}
@@ -516,74 +753,146 @@ export default function CheckInWizard({
               ))}
             </div>
             {idMode === "photo" ? (
-              <div className={styles.twoColumns}>
-                <section>
-                  {idPreview ? (
-                    <div className={styles.previewCard}>
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img alt="Pratinjau foto identitas" src={idPreview} />
-                      <div className={styles.previewFooter}>
-                        <strong>Foto identitas siap disimpan</strong>
-                        <button
-                          className={styles.secondary}
-                          onClick={() => setCamera(true)}
-                          type="button"
-                        >
-                          Ulangi foto
-                        </button>
+              <>
+                <div className={styles.twoColumns}>
+                  <section>
+                    {idPreview ? (
+                      <div className={styles.previewCard}>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img alt="Pratinjau foto identitas" src={idPreview} />
+                        <div className={styles.previewFooter}>
+                          <strong>Foto identitas siap disimpan</strong>
+                          <button
+                            className={styles.secondary}
+                            onClick={() => setCameraTarget("main")}
+                            type="button"
+                          >
+                            Ulangi foto
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ) : (
-                    <button
-                      className={styles.captureButton}
-                      onClick={() => setCamera(true)}
-                      type="button"
-                    >
-                      <CameraIcon />
-                      <strong>Foto identitas dengan kamera belakang</strong>
-                      <span>Kamera tablet langsung terbuka</span>
-                    </button>
-                  )}
-                </section>
-                <section className={`${styles.card} ${styles.stack}`}>
-                  <div>
-                    <p className={styles.label} id="identity-type-label">
-                      Jenis identitas
-                    </p>
-                    <div
-                      aria-labelledby="identity-type-label"
-                      className={styles.pills}
-                      role="group"
-                    >
-                      {identityTypes.map((type) => (
-                        <button
-                          aria-pressed={idType === type}
-                          className={pill(idType === type)}
-                          key={type}
-                          onClick={() => setIdType(type)}
-                          type="button"
-                        >
-                          {type}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <label className={styles.field}>
-                    Nomor identitas
-                    <input
-                      autoComplete="off"
-                      inputMode={idType === "KTP" ? "numeric" : "text"}
-                      maxLength={40}
-                      onChange={(event) => setIdNumber(event.target.value)}
-                      placeholder={idType === "KTP" ? "16 digit NIK" : "Nomor dokumen"}
-                      value={idNumber}
+                    ) : (
+                      <button
+                        className={styles.captureButton}
+                        onClick={() => setCameraTarget("main")}
+                        type="button"
+                      >
+                        <CameraIcon />
+                        <strong>
+                          {multi
+                            ? "Foto identitas tamu utama"
+                            : "Foto identitas dengan kamera belakang"}
+                        </strong>
+                        <span>
+                          {multi ? "Sekali untuk seluruh booking" : "Kamera tablet langsung terbuka"}
+                        </span>
+                      </button>
+                    )}
+                  </section>
+                  <section className={`${styles.card} ${styles.stack}`}>
+                    <IdentityFields
+                      idPrefix="main"
+                      number={idNumber}
+                      onNumber={setIdNumber}
+                      onType={setIdType}
+                      pill={pill}
+                      type={idType}
                     />
-                  </label>
-                  <p className={styles.muted}>
-                    Setelah disimpan, sistem hanya menampilkan 4 digit terakhir.
-                  </p>
-                </section>
-              </div>
+                    <p className={styles.muted}>
+                      {multi
+                        ? "Identitas ini dicatat untuk semua kamar. Setelah disimpan, hanya 4 digit terakhir yang tampil."
+                        : "Setelah disimpan, sistem hanya menampilkan 4 digit terakhir."}
+                    </p>
+                  </section>
+                </div>
+                {multi && selected.length > 1 ? (
+                  <section className={`${styles.card} ${styles.stack}`}>
+                    <label className={styles.check}>
+                      <input
+                        checked={perRoom}
+                        onChange={(event) => setPerRoom(event.target.checked)}
+                        type="checkbox"
+                      />
+                      Tambah identitas per kamar
+                      <span className={styles.muted}>
+                        {" "}(bila tiap kamar diisi orang berbeda)
+                      </span>
+                    </label>
+                    {perRoom
+                      ? selected.map((room) => {
+                          const extra = extraIds[room.reservationRoomId];
+                          const setExtra = (patch: Partial<ExtraIdentity> | null) =>
+                            setExtraIds((current) => {
+                              const nextValue = { ...current };
+                              if (patch === null) delete nextValue[room.reservationRoomId];
+                              else
+                                nextValue[room.reservationRoomId] = {
+                                  ...(current[room.reservationRoomId] ?? emptyExtra),
+                                  ...patch,
+                                };
+                              return nextValue;
+                            });
+                          return (
+                            <div className={styles.extraRoom} key={room.reservationRoomId}>
+                              <div className={styles.roomLineHead}>
+                                <span>
+                                  <strong>Kamar {unitFor(room)?.roomNumber}</strong> ·{" "}
+                                  {room.roomTypeName}
+                                </span>
+                                <div className={styles.pills}>
+                                  <button
+                                    aria-pressed={!extra}
+                                    className={pill(!extra)}
+                                    onClick={() => setExtra(null)}
+                                    type="button"
+                                  >
+                                    Pakai identitas tamu utama
+                                  </button>
+                                  <button
+                                    aria-pressed={Boolean(extra)}
+                                    className={pill(Boolean(extra))}
+                                    onClick={() => setExtra({})}
+                                    type="button"
+                                  >
+                                    Identitas lain
+                                  </button>
+                                </div>
+                              </div>
+                              {extra ? (
+                                <div className={styles.extraFields}>
+                                  <button
+                                    className={styles.secondary}
+                                    onClick={() => setCameraTarget(room.reservationRoomId)}
+                                    type="button"
+                                  >
+                                    {extra.file ? "Foto tersimpan · ulangi" : "Foto identitas"}
+                                  </button>
+                                  <IdentityFields
+                                    idPrefix={room.reservationRoomId}
+                                    number={extra.number}
+                                    onNumber={(number) => setExtra({ number })}
+                                    onType={(type) => setExtra({ type })}
+                                    pill={pill}
+                                    type={extra.type}
+                                  />
+                                  <label className={styles.field}>
+                                    Nama sesuai identitas
+                                    <input
+                                      autoComplete="off"
+                                      maxLength={200}
+                                      onChange={(event) => setExtra({ name: event.target.value })}
+                                      value={extra.name}
+                                    />
+                                  </label>
+                                </div>
+                              ) : null}
+                            </div>
+                          );
+                        })
+                      : null}
+                  </section>
+                ) : null}
+              </>
             ) : (
               <label className={`${styles.field} ${styles.narrow}`}>
                 {idMode === "refused"
@@ -624,6 +933,9 @@ export default function CheckInWizard({
             {signatureMode === "sign" ? (
               <section className={`${styles.card} ${styles.stack}`}>
                 <p className={styles.lead}>
+                  {multi
+                    ? `Satu tanda tangan untuk ${selected.length} kamar. `
+                    : ""}
                   Serahkan tablet ke tamu. Layar tanda tangan terbuka penuh
                   berisi pernyataan tamu dan kotak tanda tangan yang besar.
                 </p>
@@ -681,31 +993,18 @@ export default function CheckInWizard({
           <div className={styles.summaryLayout}>
             <section className={styles.card}>
               {summary.map((row) => (
-                <div className={styles.summaryRow} key={row.label}>
+                <div className={styles.summaryRow} key={row.key}>
                   <span>{row.label}</span>
                   <strong data-ok={row.ok}>{row.value}</strong>
                 </div>
               ))}
             </section>
             <section className={styles.stack}>
-              {occupied && unit ? (
-                <p className={styles.warning}>
-                  Kamar {unit.roomNumber} masih ditempati tamu sebelumnya.
-                  Checkout tamu tersebut terlebih dahulu, atau pindahkan booking
-                  ini ke kamar lain.
-                </p>
-              ) : null}
               <label className={styles.field}>
-                {needsOverride
-                  ? "Alasan check-in walau kamar belum siap (wajib, min. 5 karakter)"
-                  : "Catatan (opsional)"}
+                Catatan (opsional)
                 <textarea
                   onChange={(event) => setNote(event.target.value)}
-                  placeholder={
-                    needsOverride
-                      ? "Contoh: Tamu datang lebih awal, kamar dicek langsung oleh supervisor"
-                      : "Contoh: Tamu minta extra bantal"
-                  }
+                  placeholder="Contoh: Tamu minta extra bantal"
                   rows={4}
                   value={note}
                 />
@@ -717,8 +1016,9 @@ export default function CheckInWizard({
                 </p>
               ) : null}
               <p className={styles.muted}>
-                Data identitas, foto, dan tanda tangan disimpan bersamaan saat
-                tombol Check-in ditekan.
+                {multi
+                  ? "Semua kamar yang dicentang langsung berstatus ditempati. Identitas dan tanda tangan dicatat ke setiap kamar."
+                  : "Data identitas dan tanda tangan disimpan bersamaan saat tombol Check-in ditekan."}
               </p>
             </section>
           </div>
@@ -736,7 +1036,7 @@ export default function CheckInWizard({
           <button
             className={styles.secondaryLarge}
             disabled={step === 1 || saving}
-            onClick={() => setStep(step - 1)}
+            onClick={back}
             type="button"
           >
             Kembali
@@ -745,32 +1045,44 @@ export default function CheckInWizard({
             {progress}
           </span>
           <button
-            className={
-              step === steps.length ? styles.confirm : styles.primaryLarge
-            }
+            className={step === 4 ? styles.confirm : styles.primaryLarge}
             disabled={!canContinue || saving}
             onClick={next}
             type="button"
           >
             {saving
               ? "Menyimpan…"
-              : step === steps.length
-                ? "Check-in sekarang"
+              : step === 4
+                ? selected.length > 1
+                  ? `Check-in ${selected.length} kamar`
+                  : "Check-in sekarang"
                 : "Lanjut"}
           </button>
         </footer>
       ) : null}
 
-      {camera ? (
+      {cameraTarget ? (
         <CameraModal
           frame="card"
           hint="Posisikan identitas di dalam bingkai dan pastikan tulisannya terbaca."
           onCapture={(file) => {
-            setIdFile(file);
-            setCamera(false);
+            if (cameraTarget === "main") setIdFile(file);
+            else
+              setExtraIds((current) => ({
+                ...current,
+                [cameraTarget]: {
+                  ...(current[cameraTarget] ?? emptyExtra),
+                  file,
+                },
+              }));
+            setCameraTarget("");
           }}
-          onClose={() => setCamera(false)}
-          title="Foto identitas"
+          onClose={() => setCameraTarget("")}
+          title={
+            cameraRoom
+              ? `Identitas Kamar ${unitFor(cameraRoom)?.roomNumber ?? ""}`
+              : "Foto identitas"
+          }
         />
       ) : null}
 
@@ -783,10 +1095,62 @@ export default function CheckInWizard({
             setSignatureFile(file);
             setSigning(false);
           }}
+          roomsText={multi ? joinRooms(roomNames) : ""}
         />
       ) : null}
     </div>,
     document.body,
+  );
+}
+
+function IdentityFields({
+  idPrefix,
+  number,
+  onNumber,
+  onType,
+  pill,
+  type,
+}: {
+  idPrefix: string;
+  number: string;
+  onNumber: (value: string) => void;
+  onType: (value: string) => void;
+  pill: (active: boolean) => string;
+  type: string;
+}) {
+  const labelId = `identity-type-${idPrefix}`;
+  return (
+    <>
+      <div>
+        <p className={styles.label} id={labelId}>
+          Jenis identitas
+        </p>
+        <div aria-labelledby={labelId} className={styles.pills} role="group">
+          {identityTypes.map((entry) => (
+            <button
+              aria-pressed={type === entry}
+              className={pill(type === entry)}
+              key={entry}
+              onClick={() => onType(entry)}
+              type="button"
+            >
+              {entry}
+            </button>
+          ))}
+        </div>
+      </div>
+      <label className={styles.field}>
+        Nomor identitas
+        <input
+          autoComplete="off"
+          inputMode={type === "KTP" ? "numeric" : "text"}
+          maxLength={40}
+          onChange={(event) => onNumber(event.target.value)}
+          placeholder={type === "KTP" ? "16 digit NIK" : "Nomor dokumen"}
+          value={number}
+        />
+      </label>
+    </>
   );
 }
 
@@ -916,11 +1280,13 @@ function SignatureModal({
   guestName,
   onCancel,
   onSave,
+  roomsText,
 }: {
   bookingCode: string;
   guestName: string;
   onCancel: () => void;
   onSave: (file: File) => void;
+  roomsText: string;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const drawing = useRef(false);
@@ -998,7 +1364,8 @@ function SignatureModal({
           <p>
             Saya, {guestName}, menyatakan data yang saya berikan benar dan
             menyetujui ketentuan menginap KOOKA Residence untuk booking{" "}
-            {bookingCode}.
+            {bookingCode}
+            {roomsText ? `: ${roomsText}` : ""}.
           </p>
         </div>
         <button className={styles.secondary} onClick={onCancel} type="button">

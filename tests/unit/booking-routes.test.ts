@@ -366,6 +366,23 @@ describe("booking and payment routes", () => {
       200,
     ],
     [
+      "RESERVE_PLATFORM_MULTI_ROOM",
+      {
+        action: "RESERVE_PLATFORM",
+        platform: "TRAVELOKA",
+        guestName: "Budi Santoso",
+        rooms: [
+          { roomTypeId: U1, adults: 2, children: 0 },
+          { roomTypeId: U1, adults: 2, children: 1 },
+        ],
+        checkInDate: "2026-08-03",
+        checkoutDate: "2026-08-05",
+        dealTotalIdr: 2950000,
+      },
+      "createPlatformBooking",
+      201,
+    ],
+    [
       "RESERVE_PLATFORM_TRAVELOKA",
       {
         action: "RESERVE_PLATFORM",

@@ -342,7 +342,7 @@ describe("finance service", () => {
     expect(mocks.enqueueOutboxEvent).toHaveBeenCalledOnce();
     expect(mocks.enqueueOutboxEvent).toHaveBeenCalledWith(
       expect.objectContaining({
-        payload: expect.objectContaining({ emailAfterRender: true }),
+        payload: expect.objectContaining({ emailAfterRender: false }),
       }),
       expect.anything(),
     );

@@ -5532,3 +5532,61 @@
   outline-offset: 2px;
   box-shadow: none;
 }
+
+.checkoutPicks {
+  display: grid;
+  gap: 8px;
+}
+
+.checkoutPick {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 0 14px;
+  border: 1px solid rgba(110, 82, 63, 0.22);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.checkoutPick input {
+  width: 22px;
+  height: 22px;
+  accent-color: #88442e;
+}
+
+.checkoutPick span {
+  color: #64574b;
+}
+
+.checkoutDue,
+.checkoutClear {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 14px 0 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+
+.checkoutDue {
+  background: #fbeadf;
+  color: #7a2f1f;
+}
+
+.checkoutClear {
+  background: #e3efe5;
+  color: #24552f;
+}
+
+.documentPrintItem > .documentPrintActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
