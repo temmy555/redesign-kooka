@@ -403,6 +403,9 @@ describe("Batch 6 reporting and daily operations services", () => {
               bookingCode: "KR-001",
               guestName: "Budi Santoso",
               checkInDate: "2026-08-01",
+              source: "ADMIN_MANUAL",
+              bookingPlatform: "TRAVELOKA",
+              verifiedPaymentIdr: "500000",
             }
           : { status: "OPEN", amountIdr: "500000" };
       const tx = queuedDatabase({
@@ -424,6 +427,8 @@ describe("Batch 6 reporting and daily operations services", () => {
       expect(result.rowCount).toBe(1);
       expect(result.filename).toMatch(/\.xlsx$/u);
       if (reportCode === "BOOKINGS" || reportCode === "DAILY_OPERATIONS") {
+        expect(result.rows[0][result.headers.indexOf("Asal booking")]).toBe("Traveloka");
+        expect(result.rows[0][result.headers.indexOf("Pembayaran terverifikasi (Rp)")]).toBe(500000);
         expect(result.rows.flat()).toContain("B*** S***");
         expect(result.rows.flat()).not.toContain("Budi Santoso");
       }
@@ -438,7 +443,10 @@ describe("Batch 6 reporting and daily operations services", () => {
     mocks.hasPermission.mockResolvedValue(true);
     const tx = queuedDatabase({
       executes: [
-        [{ bookingCode: "KR-001", guestName: "Budi Santoso", roomLine: 1 }],
+        [
+          { bookingCode: "KR-001", guestName: "Budi Santoso", roomLine: 1, source: "ONLINE", verifiedPaymentIdr: "0" },
+          { bookingCode: "KR-001", guestName: "Budi Santoso", roomLine: 2, source: "ONLINE", verifiedPaymentIdr: null },
+        ],
       ],
       returns: [[{ id: U3 }]],
     });
@@ -454,6 +462,9 @@ describe("Batch 6 reporting and daily operations services", () => {
     expect(result.rows.flat()).toContain("Budi Santoso");
     expect(result.headers).toContain("Nama tamu");
     expect(result.headers).toContain("Urutan kamar dalam booking");
+    const paymentColumn = result.headers.indexOf("Pembayaran terverifikasi (Rp)");
+    expect(result.rows.map((row) => row[paymentColumn])).toEqual([0, ""]);
+    expect(result.rows[0][result.headers.indexOf("Asal booking")]).toBe("Website KOOKA");
     expect(result.subtitle).not.toContain("disamarkan");
   });
 

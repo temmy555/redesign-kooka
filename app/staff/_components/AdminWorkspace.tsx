@@ -39,6 +39,8 @@ import {
   type JsonRecord,
 } from "./admin-workspace-data";
 import VoucherAdmin from "./VoucherAdmin";
+import OnlineBookingClosures from "./OnlineBookingClosures";
+import type { OnlineBookingClosure } from "../../../src/modules/booking/online-booking-dates";
 import styles from "../staff.module.css";
 import settingsStyles from "../settings-workspace.module.css";
 import { toJakartaDateString } from "../../../src/platform/clock";
@@ -958,6 +960,12 @@ function PropertyAdmin({
                 </div>
               </div>
             ) : null}
+            <OnlineBookingClosures
+              closures={Array.isArray(property.onlineBookingClosures) ? property.onlineBookingClosures as OnlineBookingClosure[] : []}
+              canManage={canManage}
+              reload={load}
+              setNotice={setNotice}
+            />
           </div>
         </section>
       ) : null}
@@ -3078,6 +3086,12 @@ function ReportAdmin({ setNotice }: { setNotice: (notice: Notice) => void }) {
               ]}
             />
           </label>
+          {reportCode === "DAILY_OPERATIONS" || reportCode === "BOOKINGS" ? (
+            <p className={styles.inlineHint}>
+              Excel memuat asal booking dan total pembayaran terverifikasi.
+              Nominal dicantumkan sekali per booking.
+            </p>
+          ) : null}
           <div className={styles.formGrid}>
             <div className={styles.fieldGroup}>
               <span>Dari</span>

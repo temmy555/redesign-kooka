@@ -1,5 +1,6 @@
 import "server-only";
 
+import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 
 import { getDatabase } from "../../db";
@@ -12,6 +13,7 @@ import {
 import { recordAuditEvent } from "../../platform/audit";
 import { requirePermission } from "../../platform/authorization";
 import { AppError } from "../../platform/errors";
+import type { OnlineBookingClosure } from "../booking/online-booking-dates";
 import type {
   ImpactPreview,
   MutationResult,
@@ -134,6 +136,65 @@ export async function setOnlineBookingLimit(params: {
   return setOnlineBookingOption(params, "onlineBookingLimitToOne");
 }
 
+export async function changeOnlineBookingClosure(params: {
+  session: StaffSession;
+  propertyId: string;
+  change: { id?: string; start: string; end: string; reason?: string } | { reopenId: string };
+}) {
+  await requirePermission(params.session, params.propertyId, "configuration.manage");
+  const { change } = params;
+  return getDatabase().transaction(async (tx) => {
+    // Quote and reservation creation hold a shared lock on the same property.
+    const [current] = await tx
+      .select({ closures: properties.onlineBookingClosures })
+      .from(properties)
+      .where(eq(properties.id, params.propertyId))
+      .for("update");
+    if (!current) throw new AppError("NOT_FOUND", "Properti tidak ditemukan.");
+
+    const reopening = "reopenId" in change;
+    const id = reopening ? change.reopenId : change.id;
+    const previous = current.closures.find((closure) => closure.id === id);
+    if (id && !previous) {
+      if (reopening) return current;
+      throw new AppError("NOT_FOUND", "Jadwal sudah dibuka kembali.");
+    }
+    const remaining = current.closures.filter((closure) => closure.id !== id);
+    let next: OnlineBookingClosure | null = null;
+    if (!reopening) {
+      if (change.end < change.start)
+        throw new AppError("VALIDATION_ERROR", "Malam terakhir harus sama dengan atau setelah malam pertama.");
+      const reason = change.reason?.trim() ?? "";
+      // Treat an identical create retry as successful without duplicating a period.
+      if (!id && remaining.some((item) =>
+        item.start === change.start && item.end === change.end && item.reason === reason))
+        return current;
+      if (remaining.some((item) => change.start <= item.end && change.end >= item.start))
+        throw new AppError("CONFLICT", "Rentang ini bertumpang tindih dengan jadwal yang sudah ada. Edit jadwal tersebut.");
+      next = { id: id ?? randomUUID(), start: change.start, end: change.end, reason };
+      remaining.push(next);
+    }
+    remaining.sort((left, right) => left.start.localeCompare(right.start));
+    await tx.update(properties).set({
+      onlineBookingClosures: remaining,
+      updatedAt: new Date(),
+      updatedByUserId: params.session.user.id,
+    }).where(eq(properties.id, params.propertyId));
+    await recordAuditEvent({
+      propertyId: params.propertyId,
+      actorUserId: params.session.user.id,
+      actorType: "user",
+      action: reopening ? "configuration.online_booking_closure.reopen" : "configuration.online_booking_closure.save",
+      targetType: "property",
+      targetId: params.propertyId,
+      before: previous ? { ...previous } : null,
+      after: next ? { ...next } : null,
+      result: "SUCCESS",
+    }, tx);
+    return { closures: remaining };
+  });
+}
+
 async function setOnlineBookingOption(
   params: { session: StaffSession; propertyId: string; enabled: boolean },
   option: "onlineBookingEnabled" | "onlineBookingLimitToOne",
@@ -205,6 +266,7 @@ export async function getPropertyConfigurationOverview(params: {
       status: properties.status,
       onlineBookingEnabled: properties.onlineBookingEnabled,
       onlineBookingLimitToOne: properties.onlineBookingLimitToOne,
+      onlineBookingClosures: properties.onlineBookingClosures,
     })
     .from(properties)
     .where(eq(properties.id, params.propertyId))

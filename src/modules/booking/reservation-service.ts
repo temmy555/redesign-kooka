@@ -42,6 +42,7 @@ import { enqueueOutboxEvent } from "../../platform/outbox";
 import type { CreateReservationRequest, StaffSessionLike } from "./contracts";
 import { requireAvailableVoucher } from "./vouchers";
 import { requireOnlineBooking } from "./online-booking";
+import { requireOpenOnlineStay } from "./online-booking-dates";
 import { buildBookingCreatedEmail } from "./customer-email";
 import { queueBookingEmail } from "./queue-booking-email";
 import {
@@ -210,8 +211,10 @@ export async function createReservation(params: {
       ttlMs: 24 * 60 * 60 * 1000,
     },
     async (tx) => {
-      const limitOnline = input.source === "ONLINE" &&
-        (await requireOnlineBooking(params.propertyId, tx)).limitToOne;
+      const online = input.source === "ONLINE"
+        ? await requireOnlineBooking(params.propertyId, tx)
+        : null;
+      const limitOnline = online?.limitToOne ?? false;
       const now = new Date();
       const [quote] = await tx
         .select()
@@ -236,6 +239,8 @@ export async function createReservation(params: {
         .orderBy(asc(bookingQuoteRooms.createdAt), asc(bookingQuoteRooms.id));
       if (quoteRooms.length === 0)
         throw new AppError("CONFLICT", "Quote has no rooms");
+      if (online)
+        for (const stay of quoteRooms) requireOpenOnlineStay(stay, online.closures);
       const quoteNights = await tx
         .select()
         .from(bookingQuoteNights)

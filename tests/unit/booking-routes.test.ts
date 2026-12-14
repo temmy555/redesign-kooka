@@ -136,9 +136,37 @@ describe("booking and payment routes", () => {
     );
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
+      bookingDatesClosed: false,
       bookingPaused: true,
       roomTypes: [{ nameEn: "Deluxe" }],
     });
+  });
+
+  it.each([
+    ["2026-08-04", false],
+    ["2026-08-05", true],
+  ])("checks a closed night against checkout %s", async (checkoutDate, closed) => {
+    mocks.getOnlineBookingSettings.mockResolvedValueOnce({
+      enabled: true,
+      limitToOne: false,
+      closures: [{ start: "2026-08-04", end: "2026-08-04", reason: "Private event" }],
+    });
+    mocks.searchAvailability.mockResolvedValueOnce({
+      roomTypes: [{ nameEn: "Deluxe", available: true, availableRooms: 2, offer: {} }],
+    });
+    const response = await availabilityGet(
+      new Request(`http://localhost/api/booking/availability?checkInDate=2026-08-03&checkoutDate=${checkoutDate}&rooms=1&adults=2`),
+    );
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body).toMatchObject({
+      bookingDatesClosed: closed,
+      bookingPaused: false,
+      roomTypes: [closed
+        ? { nameEn: "Deluxe", available: false, availableRooms: 0, offer: null, contactForAvailability: true }
+        : { nameEn: "Deluxe", available: true, availableRooms: 2 }],
+    });
+    expect(JSON.stringify(body)).not.toContain("Private event");
   });
 
   it("rejects invalid public availability", async () => {

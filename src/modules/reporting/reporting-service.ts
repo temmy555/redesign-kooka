@@ -17,6 +17,11 @@ import {
   withIdempotency,
 } from "../../platform/idempotency";
 import { stableRequestHash } from "../booking/domain";
+import {
+  bookingPlatformLabels,
+  bookingPlatforms,
+  type BookingPlatform,
+} from "../booking/platform-channels";
 import type { StaffSessionLike } from "../operations/contracts";
 import {
   DASHBOARD_MAX_DAYS,
@@ -31,32 +36,25 @@ import {
   validateDateRange,
 } from "./contracts";
 
-const EXCEL_REPORT_COLUMNS: Record<
-  ReportCode,
-  Array<{ key: string; label: string; width: number; numeric?: boolean }>
-> = {
-  DAILY_OPERATIONS: [
-    { key: "bookingCode", label: "Kode booking", width: 24 },
-    { key: "reservationStatus", label: "Status booking", width: 18 },
-    { key: "roomLine", label: "Urutan kamar dalam booking", width: 26, numeric: true },
-    { key: "checkInDate", label: "Check-in", width: 14 },
-    { key: "checkoutDate", label: "Check-out", width: 14 },
-    { key: "lineStatus", label: "Status kamar", width: 18 },
-    { key: "guestName", label: "Nama tamu", width: 28 },
-    { key: "stayStatus", label: "Status menginap", width: 18 },
-    { key: "roomNumber", label: "Nomor kamar", width: 14 },
-  ],
-  BOOKINGS: [
-    { key: "bookingCode", label: "Kode booking", width: 24 },
-    { key: "reservationStatus", label: "Status booking", width: 18 },
-    { key: "roomLine", label: "Urutan kamar dalam booking", width: 26, numeric: true },
-    { key: "checkInDate", label: "Check-in", width: 14 },
-    { key: "checkoutDate", label: "Check-out", width: 14 },
-    { key: "lineStatus", label: "Status kamar", width: 18 },
-    { key: "guestName", label: "Nama tamu", width: 28 },
-    { key: "stayStatus", label: "Status menginap", width: 18 },
-    { key: "roomNumber", label: "Nomor kamar", width: 14 },
-  ],
+type ExcelReportColumn = { key: string; label: string; width: number; numeric?: boolean };
+
+const BOOKING_REPORT_COLUMNS: ExcelReportColumn[] = [
+  { key: "bookingCode", label: "Kode booking", width: 24 },
+  { key: "bookingSource", label: "Asal booking", width: 20 },
+  { key: "reservationStatus", label: "Status booking", width: 18 },
+  { key: "roomLine", label: "Urutan kamar dalam booking", width: 26, numeric: true },
+  { key: "checkInDate", label: "Check-in", width: 14 },
+  { key: "checkoutDate", label: "Check-out", width: 14 },
+  { key: "lineStatus", label: "Status kamar", width: 18 },
+  { key: "guestName", label: "Nama tamu", width: 28 },
+  { key: "stayStatus", label: "Status menginap", width: 18 },
+  { key: "roomNumber", label: "Nomor kamar", width: 14 },
+  { key: "verifiedPaymentIdr", label: "Pembayaran terverifikasi (Rp)", width: 31, numeric: true },
+];
+
+const EXCEL_REPORT_COLUMNS: Record<ReportCode, ExcelReportColumn[]> = {
+  DAILY_OPERATIONS: BOOKING_REPORT_COLUMNS,
+  BOOKINGS: BOOKING_REPORT_COLUMNS,
   FINANCIAL_LEDGER: [
     { key: "bookingCode", label: "Kode booking", width: 24 },
     { key: "serviceDate", label: "Tanggal layanan", width: 16 },
@@ -750,21 +748,48 @@ async function loadExportRows(
     params.reportCode === "DAILY_OPERATIONS"
   ) {
     const result = await tx.execute<Record<string, unknown>>(sql`
-      select r.booking_code "bookingCode", r.status "reservationStatus", rr.line_number "roomLine",
-        rr.check_in_date "checkInDate", rr.checkout_date "checkoutDate", rr.line_status "lineStatus",
-        r.booker_name "guestName", st.status "stayStatus", ru.room_number "roomNumber"
-      from reservations r join reservation_rooms rr on rr.reservation_id=r.id
-      left join room_stays st on st.reservation_room_id=rr.id
-      left join room_assignments ra on ra.room_stay_id=st.id and ra.status in ('PLANNED','ACTIVE')
-      left join room_units ru on ru.id=ra.room_unit_id
-      where r.property_id=${params.propertyId} and rr.check_in_date<=${params.rangeEnd}::date
-        and rr.checkout_date>${params.rangeStart}::date order by rr.check_in_date,r.booking_code,rr.line_number
-      limit ${EXPORT_MAX_ROWS + 1}
+      with booking_rows as (
+        select r.id reservation_id, ra.id assignment_id,
+          r.booking_code "bookingCode", r.status "reservationStatus", rr.line_number "roomLine",
+          rr.check_in_date "checkInDate", rr.checkout_date "checkoutDate", rr.line_status "lineStatus",
+          r.booker_name "guestName", st.status "stayStatus", ru.room_number "roomNumber",
+          r.source, r.booking_platform "bookingPlatform"
+        from reservations r join reservation_rooms rr on rr.reservation_id=r.id
+        left join room_stays st on st.reservation_room_id=rr.id
+        left join room_assignments ra on ra.room_stay_id=st.id and ra.status in ('PLANNED','ACTIVE')
+        left join room_units ru on ru.id=ra.room_unit_id
+        where r.property_id=${params.propertyId} and rr.check_in_date<=${params.rangeEnd}::date
+          and rr.checkout_date>${params.rangeStart}::date
+        order by rr.check_in_date, r.booking_code, rr.line_number, ra.id
+        limit ${EXPORT_MAX_ROWS + 1}
+      ), verified_payments as (
+        select f.reservation_id, sum(p.amount_idr) total_idr
+        from (select distinct reservation_id from booking_rows) b
+        join folios f on f.reservation_id = b.reservation_id
+        join payments p on p.folio_id = f.id and p.status = 'VERIFIED'
+        group by f.reservation_id
+      )
+      select b.*,
+        -- Show the booking-level amount on its first exported room row only.
+        case when row_number() over (
+          partition by b.reservation_id order by b."checkInDate", b."roomLine", b.assignment_id
+        ) = 1 then coalesce(v.total_idr, 0) end "verifiedPaymentIdr"
+      from booking_rows b
+      left join verified_payments v on v.reservation_id = b.reservation_id
+      order by b."checkInDate", b."bookingCode", b."roomLine", b.assignment_id
     `);
-    if (params.showSensitive) return result.rows;
     return result.rows.map((row) => ({
       ...row,
-      guestName: maskNameForExport(String(row.guestName ?? "")),
+      bookingSource: bookingPlatforms.includes(row.bookingPlatform as BookingPlatform)
+        ? bookingPlatformLabels[row.bookingPlatform as BookingPlatform]
+        : row.source === "ONLINE"
+          ? "Website KOOKA"
+          : row.source === "OPENING"
+            ? "Booking awal"
+            : "Langsung / Manual",
+      guestName: params.showSensitive
+        ? row.guestName
+        : maskNameForExport(String(row.guestName ?? "")),
     }));
   }
   if (params.reportCode === "FINANCIAL_LEDGER") {

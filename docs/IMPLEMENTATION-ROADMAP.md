@@ -68,6 +68,21 @@ Status:
 |      29 | Phase 1B UAT dan release             | Attendance validation dan independent release                         | WAITING                  |
 |      30 | Phase 2/3 review                     | Reprioritization dan change request baru                              | DEFERRED                 |
 
+### Progres Front Office dan Booking — 14 Desember 2026
+
+Commit `fbdcfe3` (`#Update Commit Claude`) menambah alur berikut. Statusnya mencerminkan kode di Git dan hasil pengujian terfokus. Verifikasi di produksi masih terbuka.
+
+| Workstream | Perubahan |
+| --- | --- |
+| 13 · Booking platform | Satu booking OTA mendukung 1–10 kamar dengan tipe dan jumlah tamu per kamar. Harga deal opsional dibagi per kamar dan per malam dengan total rupiah tetap sama. Jika harga deal kosong, sistem memakai harga yang berlaku. |
+| 15–16 · Alokasi dan stay | Satu wizard check-in menangani beberapa kamar yang dipilih. Staf dapat mengalokasikan kamar yang belum punya nomor di wizard dan mengisi identitas serta tanda tangan sekali. Jika ada kamar yang datang belakangan, data registrasi dari kamar dalam booking yang sama dapat dipakai ulang. Checkout juga mendukung pemilihan beberapa kamar. |
+| 17 · Dokumen keuangan | Penerbitan dokumen menghasilkan PDF. Staf memilih **Kirim email** dan menentukan alamat tujuan. Worker mengirim PDF melalui antrean. |
+| 19 · Kontak publik | Tautan WhatsApp publik, pengiriman bukti pembayaran, dan nomor bawaan pencarian booking memakai nomor baru. Pencarian booking tetap dapat memakai `WHATSAPP_CONTACT_NUMBER` dari lingkungan server. |
+
+- Status batch `IMPLEMENTED — UNVERIFIED`. TypeScript lulus. Dari 68 unit test terfokus, 65 lulus dan 3 gagal pada ekspektasi bulan nomor invoice atau kuitansi. Tiga kegagalan yang sama terulang pada commit induk `0ce7622`, karena fixture mengharapkan Agustus 2026 sementara penomoran memakai bulan saat pengujian.
+- Verifikasi yang masih terbuka meliputi check-in sebagian dengan satu kamar menyusul, checkout beberapa kamar, booking OTA multi-kamar dengan dan tanpa harga deal, serta PDF benar-benar diterima melalui email.
+- Commit ini tidak menambah migrasi database. Pemeriksaan ini dilakukan di repositori lokal.
+
 ## 3. Dependency flow
 
 ```text

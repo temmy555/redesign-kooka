@@ -52,6 +52,7 @@ export interface AvailabilityRoom {
 
 export interface AvailabilityResponse {
   bookingPaused?: boolean;
+  bookingDatesClosed?: boolean;
   checkInDate: string;
   checkoutDate: string;
   nights: number;
@@ -242,12 +243,30 @@ function dateTimeLabel(value: string | null, locale: PublicLocale) {
 }
 
 class OnlineBookingPausedError extends Error {}
+class OnlineBookingDatesClosedError extends Error {}
 class OnlineRoomLimitError extends Error {}
 
 function onlineAvailabilityMessage(locale: PublicLocale) {
   return locale === "id"
     ? "Tanyakan ketersediaan kamar untuk tanggal ini."
     : "Ask about room availability for these dates.";
+}
+
+function BookingAvailabilityContact({ search, roomName }: { search: SearchInput; roomName?: string }) {
+  const arrival = dateLabel(search.checkInDate, search.locale);
+  const departure = dateLabel(search.checkoutDate, search.locale);
+  const guests = search.adults + search.children + search.infants;
+  return (
+    <PublicWhatsAppLink
+      className="button"
+      icon={false}
+      message={search.locale === "id"
+        ? `Halo KOOKA Residence, saya ingin menanyakan ketersediaan ${roomName ?? "kamar"} untuk ${arrival} – ${departure}.\nJumlah tamu: ${guests}\nJumlah kamar: ${search.rooms}`
+        : `Hello KOOKA Residence, I'd like to ask about availability for ${roomName ?? "a room"} from ${arrival} to ${departure}.\nGuests: ${guests}\nRooms: ${search.rooms}`}
+    >
+      {search.locale === "id" ? "Tanya lewat WhatsApp" : "Ask on WhatsApp"}
+    </PublicWhatsAppLink>
+  );
 }
 
 async function responseJson<T>(
@@ -260,6 +279,8 @@ async function responseJson<T>(
   if (!response.ok) {
     if (body.error?.code === "ONLINE_BOOKING_PAUSED")
       throw new OnlineBookingPausedError();
+    if (body.error?.code === "ONLINE_BOOKING_DATES_CLOSED")
+      throw new OnlineBookingDatesClosedError();
     if (body.error?.code === "ONLINE_ROOM_LIMIT")
       throw new OnlineRoomLimitError();
     throw new Error(body.error?.message ?? fallback);
@@ -416,6 +437,7 @@ export function BookingResultContent({
   selectionPending = false,
   selectionLocked = false,
   bookingPaused = result?.bookingPaused ?? false,
+  bookingDatesClosed = result?.bookingDatesClosed ?? false,
   roomDetails = {},
 }: {
   search: SearchInput;
@@ -429,13 +451,14 @@ export function BookingResultContent({
   selectionPending?: boolean;
   selectionLocked?: boolean;
   bookingPaused?: boolean;
+  bookingDatesClosed?: boolean;
 }) {
   const [gallery, setGallery] = useState<{
     room: LandingRoomType;
     fallbackImage: string;
   } | null>(null);
   const closeGallery = useCallback(() => setGallery(null), []);
-  const selectionDisabled = bookingPaused || selectionLocked;
+  const selectionDisabled = bookingPaused || bookingDatesClosed || selectionLocked;
   const selectedTotal = Object.values(selectedRoomCounts).reduce(
     (total, quantity) => total + quantity,
     0,
@@ -465,7 +488,7 @@ export function BookingResultContent({
             </h2>
           </div>
           <p>
-            {bookingPaused
+            {bookingPaused || bookingDatesClosed
               ? search.locale === "id"
                 ? "Lihat pilihan kamar untuk tanggal menginap Anda."
                 : "Browse room options for your stay."
@@ -475,7 +498,7 @@ export function BookingResultContent({
           </p>
         </div>
       ) : null}
-      {!loading && result?.roomTypes.length ? (
+      {!loading && !bookingDatesClosed && result?.roomTypes.length ? (
         <div className="booking-selection-tray">
           <div>
             <span>
@@ -536,7 +559,7 @@ export function BookingResultContent({
             const fallbackImage = roomImages[index % roomImages.length]!;
             const selectedCount = selectedRoomCounts[room.id] ?? 0;
             const askAboutAvailability =
-              !bookingPaused && room.contactForAvailability;
+              bookingDatesClosed || (!bookingPaused && room.contactForAvailability);
             const canSelect = room.availableRooms > 0 && Boolean(room.offer);
             const canIncrease =
               canSelect &&
@@ -643,7 +666,7 @@ export function BookingResultContent({
                           : "This room is not currently available for online booking. Please choose another room."}
                       </p>
                     )}
-                    {selectedCount > 0 ? (
+                    {selectedCount > 0 && !askAboutAvailability ? (
                       <div className="room-quantity-control">
                         <button
                           aria-label={
@@ -677,17 +700,7 @@ export function BookingResultContent({
                         </button>
                       </div>
                     ) : askAboutAvailability ? (
-                      <PublicWhatsAppLink
-                        className="button"
-                        icon={false}
-                        message={
-                          search.locale === "id"
-                            ? `Halo KOOKA Residence, saya ingin menanyakan ketersediaan ${name} untuk ${dateLabel(search.checkInDate, "id")} – ${dateLabel(search.checkoutDate, "id")}.\nJumlah tamu: ${search.adults + search.children + search.infants}\nJumlah kamar: ${search.rooms}`
-                            : `Hello KOOKA Residence, I'd like to ask about availability for ${name} from ${dateLabel(search.checkInDate, "en")} to ${dateLabel(search.checkoutDate, "en")}.\nGuests: ${search.adults + search.children + search.infants}\nRooms: ${search.rooms}`
-                        }
-                      >
-                        {search.locale === "id" ? "Tanya lewat WhatsApp" : "Ask on WhatsApp"}
-                      </PublicWhatsAppLink>
+                      <BookingAvailabilityContact search={search} roomName={name} />
                     ) : (
                       <button
                         className="button"
@@ -1001,6 +1014,14 @@ export default function BookingResults({
   const [acknowledged, setAcknowledged] = useState<string[]>([]);
 
   const bookingPaused = result?.bookingPaused ?? initiallyPaused;
+  const bookingDatesClosed = result?.bookingDatesClosed ?? false;
+  const bookingUnavailable = bookingPaused || bookingDatesClosed;
+
+  function showClosedDates() {
+    setResult((current) => current && { ...current, bookingDatesClosed: true });
+    editRoomSelection();
+    setSelectedRoomCounts({});
+  }
 
   useEffect(() => {
     if (reservation) return;
@@ -1062,7 +1083,7 @@ export default function BookingResults({
   }, [quotedRooms, search.locale]);
 
   function changeRoomSelection(room: AvailabilityRoom, delta: -1 | 1) {
-    if (bookingPaused || quote) return;
+    if (bookingUnavailable || quote) return;
     setQuoteError("");
     setSelectedRoomCounts((current) => {
       const selectedTotal = Object.values(current).reduce(
@@ -1084,7 +1105,7 @@ export default function BookingResults({
   }
 
   async function continueWithSelection() {
-    if (bookingPaused || !result) return;
+    if (bookingUnavailable || !result) return;
     const nextRooms = result.roomTypes.flatMap((room) =>
       Array.from({ length: selectedRoomCounts[room.id] ?? 0 }, () => room),
     );
@@ -1108,6 +1129,10 @@ export default function BookingResults({
     } catch (reason) {
       if (reason instanceof OnlineBookingPausedError) {
         setResult((current) => current && { ...current, bookingPaused: true });
+        return;
+      }
+      if (reason instanceof OnlineBookingDatesClosedError) {
+        showClosedDates();
         return;
       }
       if (reason instanceof OnlineRoomLimitError) {
@@ -1153,7 +1178,7 @@ export default function BookingResults({
   async function applyVoucher(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const ratePlanCode = selections[0]?.ratePlanCode;
-    if (bookingPaused || !quote || !ratePlanCode || applyingVoucher || submitting) return;
+    if (bookingUnavailable || !quote || !ratePlanCode || applyingVoucher || submitting) return;
     setApplyingVoucher(true);
     setVoucherError("");
     setQuoteError("");
@@ -1164,6 +1189,10 @@ export default function BookingResults({
     } catch (reason) {
       if (reason instanceof OnlineBookingPausedError) {
         setResult((current) => current && { ...current, bookingPaused: true });
+        return;
+      }
+      if (reason instanceof OnlineBookingDatesClosedError) {
+        showClosedDates();
         return;
       }
       if (reason instanceof OnlineRoomLimitError) {
@@ -1204,7 +1233,7 @@ export default function BookingResults({
 
   async function createReservation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (bookingPaused || !quote || applyingVoucher || voucherPending || submitting) return;
+    if (bookingUnavailable || !quote || applyingVoucher || voucherPending || submitting) return;
     if (acknowledged.length !== quote.policies.length) {
       setQuoteError(
         search.locale === "id"
@@ -1239,6 +1268,10 @@ export default function BookingResults({
     } catch (reason) {
       if (reason instanceof OnlineBookingPausedError) {
         setResult((current) => current && { ...current, bookingPaused: true });
+        return;
+      }
+      if (reason instanceof OnlineBookingDatesClosedError) {
+        showClosedDates();
         return;
       }
       if (reason instanceof OnlineRoomLimitError) {
@@ -1283,7 +1316,7 @@ export default function BookingResults({
       </header>
 
       <BookingProgress
-        currentStep={!bookingPaused && quote && quotedRooms.length ? 3 : 2}
+        currentStep={!bookingUnavailable && quote && quotedRooms.length ? 3 : 2}
         locale={search.locale}
       />
 
@@ -1297,7 +1330,7 @@ export default function BookingResults({
                 : "Choose your room."}
             </h1>
           </div>
-          {!bookingPaused ? (
+          {!bookingUnavailable ? (
             <p className="booking-summary-lead">
               {search.locale === "id"
                 ? "Pilih kamar, lalu lengkapi data tamu untuk menerima kode booking."
@@ -1305,7 +1338,7 @@ export default function BookingResults({
             </p>
           ) : null}
         </div>
-        {bookingPaused ? (
+        {bookingPaused && !bookingDatesClosed ? (
           <div className="booking-pause-notice" role="status">
             <strong>
               {search.locale === "id"
@@ -1320,6 +1353,12 @@ export default function BookingResults({
           </div>
         ) : null}
         <BookingSearchForm search={search} />
+        {bookingDatesClosed ? (
+          <div className="booking-pause-notice booking-dates-notice" role="status">
+            <strong>{onlineAvailabilityMessage(search.locale)}</strong>
+            <BookingAvailabilityContact search={search} />
+          </div>
+        ) : null}
       </section>
 
       <BookingResultContent
@@ -1334,13 +1373,14 @@ export default function BookingResults({
         selectionPending={selectionPending}
         selectionLocked={Boolean(quote)}
         bookingPaused={bookingPaused}
+        bookingDatesClosed={bookingDatesClosed}
       />
 
       {quoteError && !quote ? (
         <div className="booking-inline-error">{quoteError}</div>
       ) : null}
 
-      {!bookingPaused && quote && quotedRooms.length ? (
+      {!bookingUnavailable && quote && quotedRooms.length ? (
         <section className="guest-checkout" id="guest-details">
           <div className="guest-checkout-summary">
             <p className="eyebrow">

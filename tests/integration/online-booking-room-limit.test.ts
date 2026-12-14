@@ -20,6 +20,7 @@ import {
   users,
 } from "../../src/db/schema";
 import { searchAvailability } from "../../src/modules/booking/availability";
+import { createPlatformBooking } from "../../src/modules/booking/platform-booking";
 import {
   recordAndVerifyPayment,
   recordPaymentForReview,
@@ -30,7 +31,7 @@ import {
   cancelReservation,
   createReservation,
 } from "../../src/modules/booking/reservation-service";
-import { setOnlineBookingLimit } from "../../src/modules/configuration/property-settings";
+import { changeOnlineBookingClosure, setOnlineBookingLimit } from "../../src/modules/configuration/property-settings";
 
 vi.mock("../../src/platform/authorization", () => ({
   requirePermission: vi.fn(),
@@ -366,5 +367,40 @@ it.skipIf(!testDatabase)(
     await expect(
       quote([garden, garden], "ONLINE", nextNight),
     ).resolves.toHaveProperty("quoteId");
+
+    const beforeClosure = await quote([garden], "ONLINE", nextNight);
+    const changeClosure = (change: Parameters<typeof changeOnlineBookingClosure>[0]["change"]) =>
+      changeOnlineBookingClosure({ propertyId, session, change });
+    const [{ id: closureId }] = (await changeClosure({
+      start: nextNight.checkInDate,
+      end: nextNight.checkInDate,
+      reason: "Private event",
+    })).closures;
+    await expect(changeClosure({ start: "2099-08-13", end: "2099-08-14" }))
+      .rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(quote([garden], "ONLINE", oneNight)).resolves.toHaveProperty("quoteId");
+    await expect(quote([garden], "ONLINE", nextNight)).rejects.toMatchObject({
+      code: "ONLINE_BOOKING_DATES_CLOSED",
+    });
+    await expect(book(beforeClosure.quoteId)).rejects.toMatchObject({
+      code: "ONLINE_BOOKING_DATES_CLOSED",
+    });
+    const manualQuote = await quote([garden], "ADMIN_MANUAL", nextNight);
+    await expect(book(manualQuote.quoteId, "ADMIN_MANUAL")).resolves.toHaveProperty("reservationId");
+    await expect(createPlatformBooking({
+      propertyId,
+      session,
+      idempotencyKey: randomUUID(),
+      input: {
+        ...nextNight,
+        platform: "AGODA",
+        guestName: "Platform Test",
+        rooms: [{ roomTypeId: garden, adults: 1, children: 0 }],
+        dealTotalIdr: 395000,
+      },
+    })).resolves.toHaveProperty("reservationId");
+    await changeClosure({ id: closureId, start: nextNight.checkoutDate, end: nextNight.checkoutDate });
+    await expect(quote([garden], "ONLINE", nextNight)).resolves.toHaveProperty("quoteId");
+    await expect(changeClosure({ reopenId: closureId })).resolves.toEqual({ closures: [] });
   },
 );

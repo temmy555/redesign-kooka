@@ -576,6 +576,20 @@ describe("Batch 4 public pages", () => {
     expect(limited).toContain("Tanya lewat WhatsApp");
     expect(limited).toContain(encodeURIComponent("ketersediaan Deluxe"));
     expect(id).not.toContain("Tanya lewat WhatsApp");
+
+    const closed = renderToStaticMarkup(
+      <BookingResultContent
+        search={search}
+        result={{ ...result, bookingDatesClosed: true }}
+        loading={false}
+        error=""
+        selectedRoomCounts={{ [U1]: 1 }}
+      />,
+    );
+    expect(closed).toContain('aria-label="Lihat foto Deluxe"');
+    expect(closed).toContain(encodeURIComponent("ketersediaan Deluxe"));
+    expect(closed).not.toContain("Tambah kamar");
+    expect(closed).not.toContain("booking-selection-tray");
   });
 
   it("allows a multi-room search to combine different room types", () => {

@@ -2111,6 +2111,39 @@
   margin-top: 4px;
 }
 
+.onlineBookingClosures {
+  display: grid;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(21, 61, 52, 0.14);
+}
+
+.onlineBookingClosuresForm {
+  display: grid;
+  gap: 12px;
+}
+
+.closureList {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.closureRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.closureList > .closureRow {
+  border-top: 1px solid rgba(21, 61, 52, 0.14);
+  padding-top: 10px;
+}
+
 .onlineBookingLimitControl {
   display: flex;
   flex: none;

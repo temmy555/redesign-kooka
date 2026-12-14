@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { searchAvailability } from "../../../../src/modules/booking/availability";
 import { getOnlineBookingSettings } from "../../../../src/modules/booking/online-booking";
+import { isOnlineStayClosed } from "../../../../src/modules/booking/online-booking-dates";
 import { AppError, toErrorResponse } from "../../../../src/platform/errors";
 import { getLogger } from "../../../../src/platform/logger";
 import { getActivePropertyId } from "../../../../src/platform/property";
@@ -24,10 +25,20 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const input = schema.parse(Object.fromEntries(url.searchParams));
     const propertyId = await getActivePropertyId();
-    const { enabled, limitToOne } = await getOnlineBookingSettings(propertyId);
-    const availability = await searchAvailability(propertyId, input, enabled && limitToOne);
+    const { enabled, limitToOne, closures } = await getOnlineBookingSettings(propertyId);
+    const bookingDatesClosed = isOnlineStayClosed(input, closures);
+    const availability = await searchAvailability(propertyId, input, enabled && limitToOne && !bookingDatesClosed);
+    const roomTypes = bookingDatesClosed
+      ? availability.roomTypes.map((room) => ({
+          ...room,
+          available: false,
+          availableRooms: 0,
+          offer: null,
+          contactForAvailability: true,
+        }))
+      : availability.roomTypes;
     return NextResponse.json(
-      { ...availability, bookingPaused: !enabled },
+      { ...availability, roomTypes, bookingPaused: !enabled, bookingDatesClosed },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {

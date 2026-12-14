@@ -196,4 +196,9 @@ export const migrations = Object.freeze([
     description:
       "Optional limit of one website booking room per room type and night",
   }),
+  Object.freeze({
+    id: "0034_online_booking_closures",
+    path: "database/migrations/after-drizzle/0034_online_booking_closures.sql",
+    description: "Property-wide dates closed to new website bookings",
+  }),
 ]);

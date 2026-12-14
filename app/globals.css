@@ -3632,6 +3632,14 @@ footer > div strong {
   line-height: 1.5;
 }
 
+.booking-dates-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
 .booking-search-panel {
   display: grid;
   max-width: 1240px;

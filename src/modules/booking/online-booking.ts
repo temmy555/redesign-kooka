@@ -15,11 +15,12 @@ export async function getOnlineBookingSettings(
     .select({
       enabled: properties.onlineBookingEnabled,
       limitToOne: properties.onlineBookingLimitToOne,
+      closures: properties.onlineBookingClosures,
     })
     .from(properties)
     .where(eq(properties.id, propertyId));
   const [property] = await (transaction ? query.for("share") : query);
-  return property ?? { enabled: false, limitToOne: false };
+  return property ?? { enabled: false, limitToOne: false, closures: [] };
 }
 
 export async function isOnlineBookingEnabled(propertyId: string) {

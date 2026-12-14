@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import {
+  changeOnlineBookingClosure,
   createPropertySettingDraft,
   getPropertyConfigurationOverview,
   previewPropertySettingChange,
@@ -44,6 +45,14 @@ const actionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("PREVIEW_SETTING"), input: settingInput }),
   z.object({ action: z.literal("SET_ONLINE_BOOKING"), enabled: z.boolean() }),
   z.object({ action: z.literal("SET_ONLINE_BOOKING_LIMIT"), enabled: z.boolean() }),
+  z.object({
+    action: z.literal("SAVE_ONLINE_BOOKING_CLOSURE"),
+    id: z.uuid().optional(),
+    start: z.iso.date(),
+    end: z.iso.date(),
+    reason: z.string().trim().max(100).optional(),
+  }),
+  z.object({ action: z.literal("REOPEN_ONLINE_BOOKING_DATES"), id: z.uuid() }),
   z.object({ action: z.literal("CREATE_SETTING_DRAFT"), input: settingInput }),
   z.object({
     action: z.literal("REVIEW_SETTING"),
@@ -121,6 +130,14 @@ export async function POST(request: Request) {
       case "SET_ONLINE_BOOKING_LIMIT":
         return NextResponse.json(
           await setOnlineBookingLimit({ ...requestContext, enabled: body.enabled }),
+        );
+      case "SAVE_ONLINE_BOOKING_CLOSURE":
+        return NextResponse.json(
+          await changeOnlineBookingClosure({ ...requestContext, change: body }),
+        );
+      case "REOPEN_ONLINE_BOOKING_DATES":
+        return NextResponse.json(
+          await changeOnlineBookingClosure({ ...requestContext, change: { reopenId: body.id } }),
         );
       case "UPDATE_PROPERTY_PROFILE":
         return NextResponse.json(

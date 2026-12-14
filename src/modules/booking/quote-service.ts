@@ -33,6 +33,7 @@ import { resolveDisplayEstimate, resolveNightPrice } from "./pricing";
 import { allocateVoucherDiscount } from "./voucher-discount";
 import { requireAvailableVoucher } from "./vouchers";
 import { requireOnlineBooking } from "./online-booking";
+import { requireOpenOnlineStay } from "./online-booking-dates";
 
 const QUOTE_VALIDITY_MS = 15 * 60 * 1000;
 const MAX_ROOMS_PER_BOOKING = 15;
@@ -110,8 +111,11 @@ export async function createBookingQuote(params: {
       ttlMs: 60 * 60 * 1000,
     },
     async (tx) => {
-      const limitOnline = source === "ONLINE" &&
-        (await requireOnlineBooking(params.propertyId, tx)).limitToOne;
+      const online = source === "ONLINE"
+        ? await requireOnlineBooking(params.propertyId, tx)
+        : null;
+      if (online) requireOpenOnlineStay(input, online.closures);
+      const limitOnline = online?.limitToOne ?? false;
       const now = new Date();
       const expiresAt = new Date(now.getTime() + QUOTE_VALIDITY_MS);
       const roomTypeIds = [
