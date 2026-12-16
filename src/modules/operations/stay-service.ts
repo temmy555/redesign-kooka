@@ -22,6 +22,7 @@ import {
   roomStays,
   roomUnitNightClaims,
   roomUnitStates,
+  roomUnits,
   stayStatusEvents,
 } from "../../db/schema";
 import { recordAuditEvent } from "../../platform/audit";
@@ -146,6 +147,7 @@ export async function transitionStay(params: {
           occupancyStatus: roomUnitStates.occupancyStatus,
         })
         .from(roomAssignments)
+        .innerJoin(roomUnits, eq(roomUnits.id, roomAssignments.roomUnitId))
         .leftJoin(
           roomUnitStates,
           eq(roomUnitStates.roomUnitId, roomAssignments.roomUnitId),
@@ -157,7 +159,7 @@ export async function transitionStay(params: {
           ),
         )
         .limit(1)
-        .for("update", { of: roomAssignments });
+        .for("update", { of: [roomAssignments, roomUnits] });
 
       if (params.action === "RELEASE_NO_SHOW") {
         if (current.status !== "NO_SHOW") {
@@ -210,13 +212,24 @@ export async function transitionStay(params: {
             "CONFLICT",
             "Assign a physical room before check-in",
           );
-        // A readiness override never permits check-in while another guest is in the room.
-        if (assignment.occupancyStatus === "OCCUPIED")
+        // Read physical occupancy again after locking the unit against room moves.
+        const state = await tx.execute<{
+          occupancyStatus: string;
+          serviceabilityStatus: string;
+        }>(sql`
+          select occupancy_status as "occupancyStatus", serviceability_status as "serviceabilityStatus"
+          from room_unit_states where room_unit_id = ${assignment.roomUnitId}
+        `);
+        const occupancy =
+          state.rows[0]?.occupancyStatus ?? assignment.occupancyStatus;
+        if (occupancy === "OCCUPIED")
           throw new AppError(
             "CONFLICT",
             "Kamar ini masih ditempati tamu sebelumnya. Lakukan checkout tamu tersebut terlebih dahulu atau pindahkan booking ke kamar lain.",
           );
-        const ready = assignment.serviceabilityStatus === "IN_SERVICE";
+        const ready =
+          (state.rows[0]?.serviceabilityStatus ??
+            assignment.serviceabilityStatus) === "IN_SERVICE";
         if (!ready && !params.overrideReadiness) {
           throw new AppError(
             "CONFLICT",

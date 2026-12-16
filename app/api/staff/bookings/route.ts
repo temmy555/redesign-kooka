@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { createBookingQuote } from "../../../../src/modules/booking/quote-service";
 import { createPlatformBooking } from "../../../../src/modules/booking/platform-booking";
+import { editManualBookingDeal } from "../../../../src/modules/booking/manual-booking-deal";
 import { bookingPlatforms } from "../../../../src/modules/booking/platform-channels";
 import {
   cancelReservation,
@@ -25,6 +26,8 @@ import {
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
+
+const dealTotalSchema = z.number().int().nonnegative().max(999_999_999_999_999);
 
 const quoteSchema = z.object({
   action: z.literal("QUOTE"),
@@ -69,7 +72,13 @@ const reservationSchema = z.object({
     "PAY_AT_CHECKOUT",
   ]),
   depositValue: z.number().nonnegative().nullable().optional(),
+  dealTotalIdr: dealTotalSchema.nullable().optional(),
   acknowledgedPolicyVersionIds: z.array(z.string().uuid()).max(20),
+});
+const editDealSchema = z.object({
+  action: z.literal("EDIT_MANUAL_DEAL"),
+  reservationId: z.string().uuid(),
+  dealTotalIdr: dealTotalSchema.nullable(),
 });
 const cancelSchema = z.object({
   action: z.literal("CANCEL"),
@@ -96,16 +105,12 @@ const platformSchema = z.object({
   checkInDate: z.iso.date(),
   checkoutDate: z.iso.date(),
   reference: z.string().trim().max(100).optional(),
-  dealTotalIdr: z
-    .number()
-    .int()
-    .nonnegative()
-    .max(999_999_999_999_999)
-    .optional(),
+  dealTotalIdr: dealTotalSchema.optional(),
 });
 const schema = z.discriminatedUnion("action", [
   quoteSchema,
   reservationSchema,
+  editDealSchema,
   cancelSchema,
   platformSchema,
 ]);
@@ -237,6 +242,13 @@ export async function GET(request?: Request) {
         r.booker_email as "bookerEmail", r.source, r.status,
         r.booking_platform as "bookingPlatform", r.platform_reference as "platformReference",
         r.platform_deal_total_idr::text as "platformDealTotalIdr",
+        r.manual_deal_total_idr::text as "manualDealTotalIdr",
+        case when r.source = 'ADMIN_MANUAL' and r.booking_platform is null
+          then quote.total_idr::text end as "systemTotalIdr",
+        (f.status = 'OPEN' and r.source = 'ADMIN_MANUAL' and r.booking_platform is null
+          and quote.total_idr is not null and r.status in ('ON_HOLD', 'CONFIRMED')
+          and (r.status <> 'ON_HOLD' or r.payment_deadline_at is null or r.payment_deadline_at > now())
+          and not folio_balance.has_verified_payment) as "canEditManualDeal",
         r.payment_mode as "paymentMode", r.required_payment_idr::text as "requiredPaymentIdr",
         r.payment_deadline_at as "paymentDeadlineAt", f.id as "folioId",
         coalesce(folio_balance.balance_idr, 0)::text as "folioBalanceIdr",
@@ -245,7 +257,7 @@ export async function GET(request?: Request) {
         coalesce(jsonb_agg(jsonb_build_object(
           'reservationRoomId', rr.id,
           'roomStayId', st.id,
-          'roomUnitId', current_assignment.room_unit_id,
+          'roomUnitId', display_assignment.room_unit_id,
           'roomNumber', assigned_room.room_number,
           'roomTypeId', rr.fulfilled_room_type_id,
           'checkInDate', rr.check_in_date,
@@ -262,17 +274,20 @@ export async function GET(request?: Request) {
         ) order by rr.line_number) filter (where rr.id is not null), '[]'::jsonb) as rooms
       from paged_reservations page
       join reservations r on r.id = page.id
+      left join booking_quotes quote on quote.id = r.quote_id
       left join reservation_rooms rr on rr.reservation_id = r.id
         and (${operational} = false or rr.line_status = 'ACTIVE')
       left join room_stays st on st.reservation_room_id = rr.id
       left join lateral (
         select ra.room_unit_id
         from room_assignments ra
-        where ra.room_stay_id = st.id and ra.status in ('PLANNED', 'ACTIVE')
-        order by ra.effective_from desc
+        where ra.room_stay_id = st.id
+          and case when st.status = 'CHECKED_OUT' then ra.status = 'RELEASED'
+            else ra.status in ('PLANNED', 'ACTIVE') end
+        order by ra.effective_from desc, ra.effective_to desc nulls last, ra.id desc
         limit 1
-      ) current_assignment on true
-      left join room_units assigned_room on assigned_room.id = current_assignment.room_unit_id
+      ) display_assignment on true
+      left join room_units assigned_room on assigned_room.id = display_assignment.room_unit_id
       left join checkin_registrations registration on registration.room_stay_id = st.id
       left join lateral (
         select jsonb_agg(jsonb_build_object(
@@ -311,11 +326,13 @@ export async function GET(request?: Request) {
           when entry.category = 'PAYMENT_REVERSAL' and entry.entry_type = 'DEBIT'
             then -entry.total_amount_idr
           else 0
-        end), 0) as verified_payment_idr
+        end), 0) as verified_payment_idr,
+        coalesce(bool_or(entry.category = 'PAYMENT' and entry.entry_type = 'CREDIT'), false)
+          as has_verified_payment
         from folio_entries entry
         where entry.folio_id = f.id
       ) folio_balance on true
-      group by r.id, f.id, folio_balance.balance_idr,
+      group by r.id, f.id, quote.id, folio_balance.has_verified_payment, folio_balance.balance_idr,
         folio_balance.charge_total_idr, folio_balance.verified_payment_idr,
         page.created_at
       order by page.created_at desc, r.id desc
@@ -360,6 +377,15 @@ export async function POST(request: Request) {
       );
     }
     const body = schema.parse(await request.json());
+    if (body.action === "EDIT_MANUAL_DEAL") {
+      return NextResponse.json(await editManualBookingDeal({
+        propertyId,
+        reservationId: body.reservationId,
+        dealTotalIdr: body.dealTotalIdr,
+        idempotencyKey,
+        session,
+      }));
+    }
     if (body.action === "RESERVE_PLATFORM") {
       return NextResponse.json(
         await createPlatformBooking({
@@ -414,6 +440,7 @@ export async function POST(request: Request) {
             internalNotes: body.internalNotes,
             paymentMode: body.paymentMode,
             depositValue: body.depositValue,
+            ...(body.dealTotalIdr ? { manualDealTotalIdr: body.dealTotalIdr } : {}),
             acknowledgedPolicyVersionIds: body.acknowledgedPolicyVersionIds,
           },
           idempotencyKey,

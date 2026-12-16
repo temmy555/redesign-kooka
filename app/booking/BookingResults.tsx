@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   LandingRoomType,
@@ -433,6 +433,7 @@ export function BookingResultContent({
   error,
   selectedRoomCounts = {},
   onChangeSelection,
+  onChooseRoom,
   onContinue,
   selectionPending = false,
   selectionLocked = false,
@@ -447,6 +448,7 @@ export function BookingResultContent({
   error: string;
   selectedRoomCounts?: Record<string, number>;
   onChangeSelection?: (room: AvailabilityRoom, delta: -1 | 1) => void;
+  onChooseRoom?: (room: AvailabilityRoom) => void;
   onContinue?: () => void;
   selectionPending?: boolean;
   selectionLocked?: boolean;
@@ -459,6 +461,7 @@ export function BookingResultContent({
   } | null>(null);
   const closeGallery = useCallback(() => setGallery(null), []);
   const selectionDisabled = bookingPaused || bookingDatesClosed || selectionLocked;
+  const singleRoom = search.rooms === 1;
   const selectedTotal = Object.values(selectedRoomCounts).reduce(
     (total, quantity) => total + quantity,
     0,
@@ -475,30 +478,14 @@ export function BookingResultContent({
     <section className="booking-results" aria-live="polite">
       {!loading && result?.roomTypes.length ? (
         <div className="booking-results-intro">
-          <div>
-            <p className="eyebrow">
-              {search.locale === "id"
-                ? `${result.roomTypes.length} pilihan kamar`
-                : `${result.roomTypes.length} room options`}
-            </p>
-            <h2>
-              {search.locale === "id"
-                ? "Kamar untuk masa tinggal Anda"
-                : "Rooms for your stay"}
-            </h2>
-          </div>
-          <p>
-            {bookingPaused || bookingDatesClosed
-              ? search.locale === "id"
-                ? "Lihat pilihan kamar untuk tanggal menginap Anda."
-                : "Browse room options for your stay."
-              : search.locale === "id"
-                ? "Pilih jenis kamar yang sesuai. Nomor kamar fisik akan disiapkan Front Office menjelang kedatangan."
-                : "Choose the room type that suits you. Your physical room number will be prepared by Front Office closer to arrival."}
-          </p>
+          <h2>
+            {search.locale === "id"
+              ? `${result.roomTypes.length} pilihan kamar`
+              : `${result.roomTypes.length} room options`}
+          </h2>
         </div>
       ) : null}
-      {!loading && !bookingDatesClosed && result?.roomTypes.length ? (
+      {!loading && !bookingPaused && !bookingDatesClosed && !singleRoom && result?.roomTypes.length ? (
         <div className="booking-selection-tray">
           <div>
             <span>
@@ -561,9 +548,12 @@ export function BookingResultContent({
             const askAboutAvailability =
               bookingDatesClosed || (!bookingPaused && room.contactForAvailability);
             const canSelect = room.availableRooms > 0 && Boolean(room.offer);
+            const fitsGuests = !singleRoom || roomCanHold(room, search.adults, search.children);
             const canIncrease =
               canSelect &&
+              fitsGuests &&
               !selectionDisabled &&
+              !selectionPending &&
               selectedCount < room.availableRooms &&
               selectedTotal < result.requestedRooms;
             return (
@@ -590,7 +580,6 @@ export function BookingResultContent({
                     priority={index === 0}
                     sizes="(max-width: 760px) 100vw, 42vw"
                   />
-                  <span>KOOKA Residence · {name}</span>
                   <span className="availability-photo-label">
                     {search.locale === "id" ? "Lihat foto" : "View photos"}
                   </span>
@@ -612,25 +601,18 @@ export function BookingResultContent({
                     </p> : null}
                     <h3>{name}</h3>
                     <ul className="availability-features">
+                      {details?.bedConfiguration ? <li>{details.bedConfiguration}</li> : null}
                       <li>
                         {search.locale === "id"
                           ? `Maks. ${room.maximumTotalGuests} tamu`
                           : `Up to ${room.maximumTotalGuests} guests`}
                       </li>
-                      <li>
-                        {search.locale === "id"
-                          ? `Maks. ${room.maximumAdults} dewasa`
-                          : `Up to ${room.maximumAdults} adults`}
-                      </li>
-                      <li>
-                        {room.extraBedAllowed
-                          ? search.locale === "id"
-                            ? `Extra bed hingga ${room.maximumExtraBeds}`
-                            : `Up to ${room.maximumExtraBeds} extra bed`
-                          : search.locale === "id"
-                            ? "Tanpa extra bed"
-                            : "No extra bed"}
-                      </li>
+                      {room.maximumAdults < room.maximumTotalGuests ? (
+                        <li>{search.locale === "id" ? `Maks. ${room.maximumAdults} dewasa` : `Up to ${room.maximumAdults} adults`}</li>
+                      ) : null}
+                      {room.extraBedAllowed ? (
+                        <li>{search.locale === "id" ? `Extra bed hingga ${room.maximumExtraBeds}` : `Up to ${room.maximumExtraBeds} extra bed`}</li>
+                      ) : null}
                     </ul>
                   </div>
                   <div className="availability-card-action">
@@ -640,20 +622,10 @@ export function BookingResultContent({
                       <div className="room-price">
                         <small>
                           {search.locale === "id"
-                            ? `Mulai per malam`
-                            : "From per night"}
+                            ? `Estimasi ${result.nights} malam`
+                            : `Estimated total · ${result.nights} ${result.nights === 1 ? "night" : "nights"}`}
                         </small>
-                        <strong>{money(room.offer.nightlyFromIdr)}</strong>
-                        <span>
-                          {search.locale === "id"
-                            ? `${result.nights} malam · total ${money(room.offer.estimatedStayIdr)}`
-                            : `${result.nights} nights · ${money(room.offer.estimatedStayIdr)} total`}
-                        </span>
-                        <em className="room-tax-note">
-                          {search.locale === "id"
-                            ? "Pajak dan biaya layanan, jika berlaku, ditampilkan di ringkasan sebelum booking."
-                            : "Taxes and service charges, if applicable, are shown in the summary before booking."}
-                        </em>
+                        <strong>{money(room.offer.estimatedStayIdr)}</strong>
                       </div>
                     ) : (
                       <p className="room-rate-missing">
@@ -666,7 +638,7 @@ export function BookingResultContent({
                           : "This room is not currently available for online booking. Please choose another room."}
                       </p>
                     )}
-                    {selectedCount > 0 && !askAboutAvailability ? (
+                    {!singleRoom && selectedCount > 0 && !askAboutAvailability ? (
                       <div className="room-quantity-control">
                         <button
                           aria-label={
@@ -674,7 +646,7 @@ export function BookingResultContent({
                               ? `Kurangi ${name}`
                               : `Remove ${name}`
                           }
-                          disabled={selectionDisabled}
+                          disabled={selectionDisabled || selectionPending}
                           onClick={() => onChangeSelection?.(room, -1)}
                           type="button"
                         >
@@ -706,15 +678,15 @@ export function BookingResultContent({
                         className="button"
                         type="button"
                         disabled={!canIncrease}
-                        onClick={() => onChangeSelection?.(room, 1)}
+                        onClick={() => singleRoom ? onChooseRoom?.(room) : onChangeSelection?.(room, 1)}
                       >
-                        {search.locale === "id"
-                          ? canSelect
-                            ? "Tambah kamar"
-                            : "Tidak tersedia"
-                          : canSelect
-                            ? "Add room"
-                            : "Unavailable"}
+                        {!canSelect
+                          ? search.locale === "id" ? "Tidak tersedia" : "Unavailable"
+                          : !fitsGuests
+                            ? search.locale === "id" ? "Kapasitas tidak cukup" : "Capacity too small"
+                            : singleRoom
+                              ? search.locale === "id" ? "Pilih kamar" : "Choose room"
+                              : search.locale === "id" ? "Tambah kamar" : "Add room"}
                       </button>
                     )}
                   </div>
@@ -1006,6 +978,7 @@ export default function BookingResults({
   const [voucherError, setVoucherError] = useState("");
   const [applyingVoucher, setApplyingVoucher] = useState(false);
   const [selectionPending, setSelectionPending] = useState(false);
+  const quoteInFlight = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   const [reservation, setReservation] = useState<ReservationResponse | null>(
     null,
@@ -1016,6 +989,7 @@ export default function BookingResults({
   const bookingPaused = result?.bookingPaused ?? initiallyPaused;
   const bookingDatesClosed = result?.bookingDatesClosed ?? false;
   const bookingUnavailable = bookingPaused || bookingDatesClosed;
+  const reviewingQuote = !bookingUnavailable && Boolean(quote) && quotedRooms.length > 0;
 
   function showClosedDates() {
     setResult((current) => current && { ...current, bookingDatesClosed: true });
@@ -1109,7 +1083,12 @@ export default function BookingResults({
     const nextRooms = result.roomTypes.flatMap((room) =>
       Array.from({ length: selectedRoomCounts[room.id] ?? 0 }, () => room),
     );
-    if (nextRooms.length !== search.rooms) return;
+    await continueWithRooms(nextRooms);
+  }
+
+  async function continueWithRooms(nextRooms: AvailabilityRoom[]) {
+    if (bookingUnavailable || quote || quoteInFlight.current || nextRooms.length !== search.rooms) return;
+    quoteInFlight.current = true;
     setQuoteError("");
     setSelectionPending(true);
     try {
@@ -1121,11 +1100,11 @@ export default function BookingResults({
       setSelections(nextSelections);
       setQuote(nextQuote);
       setAcknowledged([]);
-      requestAnimationFrame(() =>
-        document
-          .getElementById("guest-details")
-          ?.scrollIntoView({ behavior: "smooth" }),
-      );
+      requestAnimationFrame(() => {
+        const details = document.getElementById("guest-details");
+        details?.focus({ preventScroll: true });
+        details?.scrollIntoView({ behavior: "smooth" });
+      });
     } catch (reason) {
       if (reason instanceof OnlineBookingPausedError) {
         setResult((current) => current && { ...current, bookingPaused: true });
@@ -1147,6 +1126,7 @@ export default function BookingResults({
             : "The price could not be calculated.",
       );
     } finally {
+      quoteInFlight.current = false;
       setSelectionPending(false);
     }
   }
@@ -1316,27 +1296,19 @@ export default function BookingResults({
       </header>
 
       <BookingProgress
-        currentStep={!bookingUnavailable && quote && quotedRooms.length ? 3 : 2}
+        currentStep={reviewingQuote ? 3 : 2}
         locale={search.locale}
       />
 
-      <section className="booking-summary">
+      {!reviewingQuote ? <section className="booking-summary">
         <div className="booking-summary-heading">
           <div className="booking-summary-title">
-            <p className="eyebrow">Direct booking · {search.currency}</p>
             <h1>
               {search.locale === "id"
                 ? "Pilih kamar Anda."
                 : "Choose your room."}
             </h1>
           </div>
-          {!bookingUnavailable ? (
-            <p className="booking-summary-lead">
-              {search.locale === "id"
-                ? "Pilih kamar, lalu lengkapi data tamu untuk menerima kode booking."
-                : "Select a room, then enter your guest details to receive a booking code."}
-            </p>
-          ) : null}
         </div>
         {bookingPaused && !bookingDatesClosed ? (
           <div className="booking-pause-notice" role="status">
@@ -1359,9 +1331,9 @@ export default function BookingResults({
             <BookingAvailabilityContact search={search} />
           </div>
         ) : null}
-      </section>
+      </section> : null}
 
-      <BookingResultContent
+      {!reviewingQuote ? <BookingResultContent
         roomDetails={roomDetails}
         search={search}
         result={result}
@@ -1369,19 +1341,19 @@ export default function BookingResults({
         error={error}
         selectedRoomCounts={selectedRoomCounts}
         onChangeSelection={changeRoomSelection}
+        onChooseRoom={(room) => void continueWithRooms([room])}
         onContinue={continueWithSelection}
         selectionPending={selectionPending}
-        selectionLocked={Boolean(quote)}
         bookingPaused={bookingPaused}
         bookingDatesClosed={bookingDatesClosed}
-      />
+      /> : null}
 
       {quoteError && !quote ? (
-        <div className="booking-inline-error">{quoteError}</div>
+        <div className="booking-inline-error" role="alert">{quoteError}</div>
       ) : null}
 
-      {!bookingUnavailable && quote && quotedRooms.length ? (
-        <section className="guest-checkout" id="guest-details">
+      {reviewingQuote && quote ? (
+        <section aria-labelledby="guest-details-title" className="guest-checkout" id="guest-details" tabIndex={-1}>
           <div className="guest-checkout-summary">
             <p className="eyebrow">
               {search.locale === "id" ? "Pilihan Anda" : "Your selection"}
@@ -1494,11 +1466,8 @@ export default function BookingResults({
             </button>
           </div>
           <form className="guest-details-form" onSubmit={createReservation}>
-            <p className="eyebrow">
-              {search.locale === "id" ? "Data pemesan" : "Booker details"}
-            </p>
-            <h2>
-              {search.locale === "id" ? "Hampir selesai." : "Almost there."}
+            <h2 id="guest-details-title">
+              {search.locale === "id" ? "Data pemesan." : "Booker details."}
             </h2>
             <div className="booking-form-grid">
               <label className="full-field">
@@ -1591,18 +1560,16 @@ export default function BookingResults({
                       ? "Pembayaran 100% melalui transfer bank"
                       : "100% payment by bank transfer"}
                 </strong>
-                <p>
-                  {quote.paymentMethods?.includes("QRIS")
-                    ? search.locale === "id"
-                      ? "Setelah booking dibuat, sistem menampilkan kode booking, rekening KOOKA, dan kode QRIS. WhatsApp digunakan setelahnya untuk mengirim bukti bayar."
-                      : "After booking, the system shows your booking code, the KOOKA bank account and the QRIS code. WhatsApp is only used afterward to send payment proof."
-                    : search.locale === "id"
-                      ? "Setelah booking dibuat, sistem menampilkan rekening dan kode booking. WhatsApp digunakan setelahnya untuk mengirim bukti bayar."
-                      : "After booking, the system shows the bank account and booking code. WhatsApp is only used afterward to send payment proof."}
-                </p>
+                <p>{search.locale === "id"
+                  ? "Setelah booking dibuat, Anda akan melihat kode booking dan petunjuk pembayaran. Kirim bukti bayar lewat WhatsApp."
+                  : "After creating the booking, you’ll receive your booking code and payment instructions. Send your payment proof via WhatsApp."}</p>
               </div>
             )}
             {quoteError ? <div className="form-error">{quoteError}</div> : null}
+            <p className="booking-submit-total">
+              <span>{search.locale === "id" ? "Total pembayaran" : "Total payment"}</span>
+              <strong>{money(quote.totalIdr)}</strong>
+            </p>
             <button
               className="button booking-submit"
               disabled={submitting || applyingVoucher || voucherPending}
@@ -1612,9 +1579,9 @@ export default function BookingResults({
                 ? search.locale === "id"
                   ? "Membuat booking…"
                   : "Creating booking…"
-                : search.locale === "id"
-                  ? `Buat booking · ${money(quote.totalIdr)}`
-                  : `Book now · ${money(quote.totalIdr)}`}
+                : quote.totalIdr === 0
+                  ? search.locale === "id" ? "Buat booking" : "Create booking"
+                  : search.locale === "id" ? "Buat booking & lihat cara bayar" : "Create booking & view payment instructions"}
             </button>
             <small className="booking-privacy">
               {search.locale === "id"

@@ -59,6 +59,9 @@ type Booking = {
   bookingPlatform?: BookingPlatform | null;
   platformReference?: string | null;
   platformDealTotalIdr?: string | null;
+  manualDealTotalIdr?: string | null;
+  systemTotalIdr?: string | null;
+  canEditManualDeal?: boolean;
   status: string;
   paymentMode: string;
   requiredPaymentIdr: string;
@@ -126,8 +129,9 @@ export function assignableRooms(
   bookedRoomTypeId: string | undefined,
   checkInDate?: string,
   checkoutDate?: string,
+  options?: { anyType?: boolean; vacantOnly?: boolean },
 ) {
-  if (!bookedRoomTypeId) return [];
+  if (!bookedRoomTypeId && !options?.anyType) return [];
   const stayDates = new Set<string>();
   if (checkInDate && checkoutDate) {
     let cursor = checkInDate;
@@ -139,7 +143,8 @@ export function assignableRooms(
   return roomMaster.roomUnits.filter(
     (room) =>
       room.status === "ACTIVE" &&
-      room.roomTypeId === bookedRoomTypeId &&
+      (options?.anyType || room.roomTypeId === bookedRoomTypeId) &&
+      (!options?.vacantOnly || room.occupancyStatus !== "OCCUPIED") &&
       room.serviceabilityStatus !== "OUT_OF_ORDER" &&
       room.serviceabilityStatus !== "BLOCKED" &&
       !(room.unavailableDates ?? []).some((date) => stayDates.has(date)),
@@ -1412,6 +1417,7 @@ function BookingPanel({
     result: Record<string, unknown>;
   } | null>(null);
   const [voucherCode, setVoucherCode] = useState("");
+  const [dealTotalIdr, setDealTotalIdr] = useState("");
   const selection = JSON.stringify([checkInDate, checkoutDate, rooms]);
   const quote = quoted?.selection === selection ? quoted.result : null;
   const voucher = quote?.voucher as { code: string; discountIdr: number } | undefined;
@@ -1432,6 +1438,7 @@ function BookingPanel({
     setRooms(nextDefaults.rooms);
     setQuoted(null);
     setVoucherCode("");
+    setDealTotalIdr("");
     setBookerName(nextDefaults.bookerName);
     setBookerEmail(nextDefaults.bookerEmail);
     setBookerPhone(nextDefaults.bookerPhone);
@@ -1528,6 +1535,7 @@ function BookingPanel({
         internalNotes: notes || null,
         paymentMode,
         depositValue: depositValue ? Number(depositValue) : null,
+        ...(Number(dealTotalIdr) > 0 ? { dealTotalIdr: Number(dealTotalIdr) } : {}),
         acknowledgedPolicyVersionIds: [],
       });
       resetManualBookingForm();
@@ -1699,10 +1707,23 @@ function BookingPanel({
               ) : null}
               <span>Total resmi</span>
               <strong>{formatIdr(Number(quote.totalIdr ?? 0))}</strong>
+              {Number(dealTotalIdr) > 0 ? (
+                <span>Total transaksi {formatIdr(dealTotalIdr)}</span>
+              ) : null}
               <small>
                 Quote berlaku hingga{" "}
                 {new Date(String(quote.expiresAt)).toLocaleTimeString("id-ID")}
               </small>
+            </div>
+            <div className={styles.fieldGroup}>
+              <span>Harga deal (opsional)</span>
+              <MoneyInput
+                ariaLabel="Harga deal (opsional)"
+                disabled={busy}
+                onChange={(value) => setDealTotalIdr(value.slice(0, 15))}
+                value={dealTotalIdr}
+              />
+              <small>Harga total untuk semua kamar. Kosong atau Rp 0 memakai harga sistem.</small>
             </div>
             <div className={frontOffice.voucherField}>
               <label htmlFor="manual-voucher-code">Kode voucher</label>
@@ -2448,9 +2469,11 @@ function BookingTable({
                 <BookingBill
                   booking={selected}
                   key={selected.id}
+                  onChanged={onChanged}
                   onOpen={onOpenOperation}
                   onPayment={() => setSection("payment")}
                   revision={revision}
+                  setNotice={setNotice}
                 />
               ) : null}
               {section === "payment" ? (
@@ -2616,15 +2639,21 @@ function useBookingDetail<T>(url: string | null, revision: number) {
 
 function BookingBill({
   booking,
+  onChanged,
   onOpen,
   onPayment,
   revision,
+  setNotice,
 }: {
   booking: Booking;
+  onChanged: () => Promise<void>;
   onOpen: (section: BookingSection, booking: Booking) => void;
   onPayment: () => void;
   revision: number;
+  setNotice: (notice: Notice) => void;
 }) {
+  const [dealDraft, setDealDraft] = useState<string | null>(null);
+  const [savingDeal, setSavingDeal] = useState(false);
   const result = useBookingDetail<{
     entries: FolioEntry[];
     balanceIdr: number;
@@ -2634,6 +2663,30 @@ function BookingBill({
       : null,
     revision,
   );
+  async function saveDeal(event: React.FormEvent) {
+    event.preventDefault();
+    if (dealDraft === null || savingDeal || !booking.canEditManualDeal) return;
+    setSavingDeal(true);
+    try {
+      await mutate("/api/staff/bookings", {
+        action: "EDIT_MANUAL_DEAL",
+        reservationId: booking.id,
+        dealTotalIdr: Number(dealDraft) || null,
+      });
+      setDealDraft(null);
+      setNotice({ tone: "success", message: "Harga booking diperbarui." });
+      await onChanged().catch(() => {
+        setNotice({
+          tone: "success",
+          message: "Harga booking sudah tersimpan. Gunakan Perbarui data untuk memuat ulang tagihan.",
+        });
+      });
+    } catch (error) {
+      setNotice({ tone: "error", message: error instanceof Error ? error.message : "Harga deal gagal disimpan." });
+    } finally {
+      setSavingDeal(false);
+    }
+  }
   if (bookingClosed(booking)) {
     const paid = Number(booking.verifiedPaymentIdr ?? 0);
     return (
@@ -2687,6 +2740,51 @@ function BookingBill({
             ? ` Harga deal ${formatIdr(booking.platformDealTotalIdr)}.`
             : ""}
         </p>
+      ) : null}
+      {booking.systemTotalIdr != null ? (
+        <dl className={frontOffice.amounts}>
+          <div>
+            <dt>Harga sistem saat booking dibuat</dt>
+            <dd>{formatIdr(booking.systemTotalIdr)}</dd>
+          </div>
+          <div>
+            <dt>Harga deal</dt>
+            <dd>{booking.manualDealTotalIdr == null ? "—" : formatIdr(booking.manualDealTotalIdr)}</dd>
+          </div>
+        </dl>
+      ) : null}
+      {booking.canEditManualDeal && dealDraft === null ? (
+        <div className={frontOffice.actions}>
+          <button
+            className={settings.secondary}
+            onClick={() => setDealDraft(booking.manualDealTotalIdr == null ? "" : String(Number(booking.manualDealTotalIdr)))}
+            type="button"
+          >
+            Edit harga deal
+          </button>
+        </div>
+      ) : null}
+      {booking.canEditManualDeal && dealDraft !== null ? (
+        <form className={styles.staffForm} onSubmit={saveDeal}>
+          <div className={styles.fieldGroup}>
+            <span>Harga deal (opsional)</span>
+            <MoneyInput
+              ariaLabel="Edit harga deal"
+              disabled={savingDeal}
+              onChange={(value) => setDealDraft(value.slice(0, 15))}
+              value={dealDraft}
+            />
+            <small>Kosong atau Rp 0 memakai harga sistem saat booking dibuat.</small>
+          </div>
+          <div className={frontOffice.actions}>
+            <button className={settings.secondary} disabled={savingDeal} onClick={() => setDealDraft(null)} type="button">
+              Batal
+            </button>
+            <button className={settings.primary} disabled={savingDeal} type="submit">
+              Simpan harga
+            </button>
+          </div>
+        </form>
       ) : null}
       {result?.error ? (
         <p role="status">
@@ -3623,6 +3721,7 @@ function StayPanel({
     selected?.room.roomTypeId,
     moveEffectiveOn,
     selected?.room.checkoutDate,
+    { anyType: true, vacantOnly: Boolean(selected && roomHasActiveStay(selected.room)) },
   );
   const arrivalCount = selected
     ? selected.booking.rooms.filter(
@@ -3969,7 +4068,7 @@ function StayPanel({
               <span>Kamar tujuan baru</span>
               <KookaSelect
                 ariaLabel="Kamar tujuan pindah"
-                emptyMessage="Tidak ada kamar kompatibel yang tersedia."
+                emptyMessage="Tidak ada kamar tujuan yang kosong dan tersedia."
                 onChange={setMoveRoomUnitId}
                 options={moveRooms
                   .filter((room) => room.id !== selected.room.roomUnitId)

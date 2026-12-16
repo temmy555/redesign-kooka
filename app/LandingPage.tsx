@@ -487,8 +487,8 @@ export default function LandingPage({
     const form = document.getElementById("availability");
     if (!form || typeof IntersectionObserver !== "function") return;
     const observer = new IntersectionObserver(
-      ([entry]) => setBookingFormVisible(entry.intersectionRatio >= 0.4),
-      { rootMargin: "-72px 0px -80px 0px", threshold: 0.4 },
+      ([entry]) => setBookingFormVisible(entry.isIntersecting),
+      { rootMargin: "0px 0px 110px 0px" },
     );
     observer.observe(form);
     return () => observer.disconnect();
@@ -856,6 +856,14 @@ export default function LandingPage({
           </div>
         </div>
         <BookingSearch locale={locale} currency={currency} />
+        <PublicWhatsAppLink
+          className="booking-inline-contact"
+          icon={false}
+          message={EVENT_WHATSAPP_MESSAGE[locale]}
+        >
+          <span>{locale === "id" ? "Acara privat & permintaan khusus" : "Private events & special requests"}</span>
+          <strong>WhatsApp</strong>
+        </PublicWhatsAppLink>
       </section>
 
       <section className="trust-strip" aria-label="KOOKA Residence highlights">
@@ -920,19 +928,7 @@ export default function LandingPage({
                       {locale === "id"
                         ? `Hingga ${room.maximumTotalGuests} tamu`
                         : `Up to ${room.maximumTotalGuests} guests`}
-                      <small>
-                        {room.amenities
-                          .slice(0, 3)
-                          .map((amenity) => amenity.name)
-                          .join(", ") ||
-                          (room.extraBedAllowed
-                            ? locale === "id"
-                              ? `Extra bed tersedia hingga ${room.maximumExtraBeds}`
-                              : `Up to ${room.maximumExtraBeds} extra bed available`
-                            : locale === "id"
-                              ? "Tanpa extra bed"
-                              : "No extra bed")}
-                      </small>
+                      {room.bedConfiguration ? <small>{room.bedConfiguration}</small> : null}
                     </span>
                     <button
                       className="room-detail-link"

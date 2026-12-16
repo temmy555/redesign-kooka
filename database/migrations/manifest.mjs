@@ -201,4 +201,9 @@ export const migrations = Object.freeze([
     path: "database/migrations/after-drizzle/0034_online_booking_closures.sql",
     description: "Property-wide dates closed to new website bookings",
   }),
+  Object.freeze({
+    id: "0035_manual_booking_deal",
+    path: "database/migrations/after-drizzle/0035_manual_booking_deal.sql",
+    description: "Optional agreed total and original deposit settings for direct bookings",
+  }),
 ]);

@@ -49,6 +49,7 @@ import {
   getRoomBoard,
   moveRoom,
 } from "../../src/modules/operations/room-service";
+import { inventoryClaims } from "../../src/db/schema";
 
 const U1 = "11111111-1111-4111-a111-111111111111";
 const U2 = "22222222-2222-4222-a222-222222222222";
@@ -380,6 +381,105 @@ describe("room service", () => {
       }),
     );
     expect(mocks.update).toHaveBeenCalled();
+  });
+
+  it("moves to a different room type and transfers the remaining inventory claim", async () => {
+    const transfer = vi.fn(() => chain([{ id: U1 }]));
+    mocks.update.mockImplementation((table) =>
+      table === inventoryClaims ? { ...chain(), set: transfer } : chain(),
+    );
+    mocks.select
+      .mockReturnValueOnce(
+        chain([
+          {
+            assignmentId: U1,
+            fromUnitId: U2,
+            reservationRoomId: U3,
+            status: "IN_HOUSE",
+            effectiveFrom: new Date("2026-08-02T07:00:00Z"),
+            checkoutDate: "2026-08-04",
+            reservationId: U4,
+            roomTypeId: U3,
+          },
+        ]),
+      )
+      .mockReturnValueOnce(chain([{ id: U4, serviceability: "IN_SERVICE" }]))
+      .mockReturnValueOnce(chain([{ roomTypeId: U2 }]))
+      .mockReturnValueOnce(chain([]))
+      .mockReturnValueOnce(
+        chain([
+          {
+            inventoryDayId: U4,
+            roomTypeId: U2,
+            stayDate: "2026-08-03",
+            physicalCapacity: 1,
+            salesClosed: false,
+          },
+        ]),
+      )
+      .mockReturnValue(chain([]));
+    mocks.insert
+      .mockReturnValueOnce(chain([{ id: U4 }]))
+      .mockReturnValueOnce(chain([{ id: U3 }]))
+      .mockReturnValueOnce(chain())
+      .mockReturnValueOnce(chain([{ id: U2 }]));
+    await expect(
+      moveRoom({
+        propertyId: U1,
+        roomStayId: U3,
+        toRoomUnitId: U4,
+        effectiveOn: "2026-08-03",
+        reason: "Pindah lintas tipe",
+        priceTreatment: "NO_CHANGE",
+        priceAdjustmentIdr: 0,
+        incidentalNoCharge: true,
+        idempotencyKey: "move-cross-type",
+        session,
+      }),
+    ).resolves.toMatchObject({ toAssignmentId: U4 });
+    expect(transfer).toHaveBeenCalledWith(
+      expect.objectContaining({ inventoryDayId: U4 }),
+    );
+  });
+
+  it("keeps a checkout-day move active without booking another night", async () => {
+    mocks.select
+      .mockReturnValueOnce(
+        chain([
+          {
+            assignmentId: U1,
+            fromUnitId: U2,
+            reservationRoomId: U3,
+            status: "DUE_OUT",
+            effectiveFrom: new Date("2026-08-02T07:00:00Z"),
+            checkoutDate: "2026-08-04",
+            reservationId: U4,
+            roomTypeId: U3,
+          },
+        ]),
+      )
+      .mockReturnValueOnce(chain([{ id: U4, serviceability: "IN_SERVICE" }]))
+      .mockReturnValue(chain([]));
+    const assignment = vi.fn(() => chain([{ id: U4 }]));
+    mocks.insert
+      .mockReturnValueOnce({ ...chain(), values: assignment })
+      .mockReturnValueOnce(chain([{ id: U2 }]));
+    await moveRoom({
+      propertyId: U1,
+      roomStayId: U3,
+      toRoomUnitId: U4,
+      effectiveOn: "2026-08-04",
+      reason: "Pindah sebelum checkout",
+      priceTreatment: "NO_CHANGE",
+      priceAdjustmentIdr: 0,
+      incidentalNoCharge: true,
+      idempotencyKey: "move-checkout-day",
+      session,
+    });
+    expect(assignment).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "ACTIVE" }),
+    );
+    expect(mocks.update).not.toHaveBeenCalledWith(inventoryClaims);
   });
 
   it("returns an unmasked operational room board", async () => {

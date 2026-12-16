@@ -588,6 +588,11 @@ export async function reverseFolioEntry(params: {
       if (!original)
         throw new AppError("NOT_FOUND", "Rincian tagihan tidak ditemukan");
       const source = original.folio_entries;
+      if (source.sourceType === "MANUAL_BOOKING_DEAL")
+        throw new AppError(
+          "CONFLICT",
+          "Ubah harga deal dari Detail Booking agar total booking dan tagihan tetap sesuai.",
+        );
       if (source.reversalOfEntryId)
         throw new AppError(
           "CONFLICT",
@@ -680,6 +685,7 @@ export async function issueFinancialDocument(params: {
           id: folios.id,
           reservationId: folios.reservationId,
           bookingCode: reservations.bookingCode,
+          manualDealTotalIdr: reservations.manualDealTotalIdr,
         })
         .from(folios)
         .innerJoin(reservations, eq(reservations.id, folios.reservationId))
@@ -724,10 +730,12 @@ export async function issueFinancialDocument(params: {
       const filters = [eq(folioEntries.folioId, params.folioId)];
       if (params.scope === "ROOM_ONLY")
         filters.push(
-          or(
-            eq(folioEntries.category, "ROOM"),
-            eq(folioEntries.category, "ROOM_CHARGE"),
-          )!,
+          inArray(
+            folioEntries.category,
+            folio.manualDealTotalIdr != null
+              ? ["ROOM", "ROOM_CHARGE", "EXTRA_BED"]
+              : ["ROOM", "ROOM_CHARGE"],
+          ),
         );
       if (params.scope === "CUSTOM") {
         if (!params.folioEntryIds?.length)

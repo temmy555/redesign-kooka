@@ -357,7 +357,7 @@ describe("Batch 4 public pages", () => {
     expect(html).toContain("Kamar bertingkat yang ringkas");
     expect(html).not.toContain('class="room-meta"');
     expect(html).toContain("Hingga 3 tamu");
-    expect(html).toContain("Wi-Fi");
+    expect(html).toContain("Queen bed");
     expect(html).toContain("Lihat detail");
     expect(html).toContain('aria-label="Lihat detail Deluxe Garden"');
     expect(html).not.toContain('class="room-arrow"');
@@ -536,9 +536,8 @@ describe("Batch 4 public pages", () => {
     );
     expect(paused).toContain("Deluxe");
     expect(paused).toMatch(/<button aria-haspopup="dialog" aria-label="View photos of Deluxe"[^>]*>/);
-    expect(paused).toMatch(/<button[^>]*disabled=""[^>]*>Continue<\/button>/);
-    expect(paused).toMatch(/aria-label="Remove Deluxe" disabled=""/);
-    expect(paused).toMatch(/aria-label="Add Deluxe" disabled=""/);
+    expect(paused).toMatch(/<button[^>]*disabled=""[^>]*>Choose room<\/button>/);
+    expect(paused).not.toContain("booking-selection-tray");
     const empty = renderToStaticMarkup(
       <BookingResultContent
         search={search}
@@ -552,13 +551,14 @@ describe("Batch 4 public pages", () => {
     expect(id).toContain("Tidak tersedia pada tanggal ini");
     expect(en).toContain("2 rooms available");
     expect(en).toContain("Unavailable for selected dates");
-    expect(en).toContain("Add room");
+    expect(en).toContain("Choose room");
+    expect(en).not.toContain("booking-selection-tray");
     expect(en).toContain("2 nights");
     expect(en).toContain(
-      "Taxes and service charges, if applicable, are shown in the summary before booking.",
+      "Estimated total",
     );
     expect(id).toContain(
-      "Pajak dan biaya layanan, jika berlaku, ditampilkan di ringkasan sebelum booking.",
+      "Estimasi 2 malam",
     );
     expect(empty).toContain("Search failed");
     expect(empty).toContain("Belum ada tipe kamar aktif");

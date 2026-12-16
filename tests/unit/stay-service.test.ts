@@ -179,8 +179,13 @@ describe("stay service", () => {
     mocks.select
       .mockReturnValueOnce(chain([current("DUE_IN")]))
       .mockReturnValueOnce(
-        chain([{ ...assignment, occupancyStatus: "OCCUPIED" }]),
+        chain([{ ...assignment, occupancyStatus: "VACANT" }]),
       );
+    mocks.execute.mockResolvedValueOnce({
+      rows: [
+        { occupancyStatus: "OCCUPIED", serviceabilityStatus: "IN_SERVICE" },
+      ],
+    });
 
     await expect(
       transitionStay({

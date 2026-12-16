@@ -48,6 +48,7 @@ export interface CreateReservationRequest {
     | "PAY_AT_CHECKIN"
     | "PAY_AT_CHECKOUT";
   depositValue?: number | null;
+  manualDealTotalIdr?: number | null;
   acknowledgedPolicyVersionIds: string[];
 }
 

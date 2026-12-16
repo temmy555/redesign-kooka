@@ -49,6 +49,7 @@ const BOOKING_REPORT_COLUMNS: ExcelReportColumn[] = [
   { key: "guestName", label: "Nama tamu", width: 28 },
   { key: "stayStatus", label: "Status menginap", width: 18 },
   { key: "roomNumber", label: "Nomor kamar", width: 14 },
+  { key: "bookingTotalIdr", label: "Total booking (Rp)", width: 22, numeric: true },
   { key: "verifiedPaymentIdr", label: "Pembayaran terverifikasi (Rp)", width: 31, numeric: true },
 ];
 
@@ -753,8 +754,10 @@ async function loadExportRows(
           r.booking_code "bookingCode", r.status "reservationStatus", rr.line_number "roomLine",
           rr.check_in_date "checkInDate", rr.checkout_date "checkoutDate", rr.line_status "lineStatus",
           r.booker_name "guestName", st.status "stayStatus", ru.room_number "roomNumber",
-          r.source, r.booking_platform "bookingPlatform"
+          r.source, r.booking_platform "bookingPlatform",
+          coalesce(r.manual_deal_total_idr, r.platform_deal_total_idr, q.total_idr) total_idr
         from reservations r join reservation_rooms rr on rr.reservation_id=r.id
+        left join booking_quotes q on q.id=r.quote_id
         left join room_stays st on st.reservation_room_id=rr.id
         left join room_assignments ra on ra.room_stay_id=st.id and ra.status in ('PLANNED','ACTIVE')
         left join room_units ru on ru.id=ra.room_unit_id
@@ -768,13 +771,16 @@ async function loadExportRows(
         join folios f on f.reservation_id = b.reservation_id
         join payments p on p.folio_id = f.id and p.status = 'VERIFIED'
         group by f.reservation_id
+      ), numbered_rows as (
+        select b.*, row_number() over (
+          partition by b.reservation_id order by b."checkInDate", b."roomLine", b.assignment_id
+        ) booking_row_number
+        from booking_rows b
       )
       select b.*,
-        -- Show the booking-level amount on its first exported room row only.
-        case when row_number() over (
-          partition by b.reservation_id order by b."checkInDate", b."roomLine", b.assignment_id
-        ) = 1 then coalesce(v.total_idr, 0) end "verifiedPaymentIdr"
-      from booking_rows b
+        case when b.booking_row_number = 1 then b.total_idr end "bookingTotalIdr",
+        case when b.booking_row_number = 1 then coalesce(v.total_idr, 0) end "verifiedPaymentIdr"
+      from numbered_rows b
       left join verified_payments v on v.reservation_id = b.reservation_id
       order by b."checkInDate", b."bookingCode", b."roomLine", b.assignment_id
     `);

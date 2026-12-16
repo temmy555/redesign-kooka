@@ -18,6 +18,8 @@ import {
   cleaningTasks,
   folioEntries,
   folios,
+  inventoryClaims,
+  inventoryDays,
   reservationRooms,
   reservations,
   roomAssignmentNights,
@@ -39,6 +41,10 @@ import { AppError } from "../../platform/errors";
 import { withIdempotency } from "../../platform/idempotency";
 import type { IdempotencyTransaction } from "../../platform/idempotency";
 import { enumerateStayDates, stableRequestHash } from "../booking/domain";
+import {
+  ensureInventoryDays,
+  readInventoryAvailability,
+} from "../booking/availability";
 import type { StaffSessionLike } from "./contracts";
 import { jakartaBusinessTimestamp, maskGuestName } from "./contracts";
 
@@ -628,6 +634,8 @@ export async function moveRoom(params: {
           checkoutDate: reservationRooms.checkoutDate,
           reservationId: reservationRooms.reservationId,
           roomTypeId: reservationRooms.fulfilledRoomTypeId,
+          reservationStatus: reservations.status,
+          paymentDeadlineAt: reservations.paymentDeadlineAt,
         })
         .from(roomAssignments)
         .innerJoin(roomStays, eq(roomStays.id, roomAssignments.roomStayId))
@@ -635,9 +643,14 @@ export async function moveRoom(params: {
           reservationRooms,
           eq(reservationRooms.id, roomStays.reservationRoomId),
         )
+        .innerJoin(
+          reservations,
+          eq(reservations.id, reservationRooms.reservationId),
+        )
         .where(
           and(
             eq(roomAssignments.roomStayId, params.roomStayId),
+            eq(reservations.propertyId, params.propertyId),
             or(
               eq(roomAssignments.status, "PLANNED"),
               eq(roomAssignments.status, "ACTIVE"),
@@ -667,6 +680,7 @@ export async function moveRoom(params: {
           and(
             eq(roomUnits.id, params.toRoomUnitId),
             eq(roomUnits.propertyId, params.propertyId),
+            eq(roomUnits.status, "ACTIVE"),
           ),
         )
         .limit(1)
@@ -677,51 +691,69 @@ export async function moveRoom(params: {
           destination.serviceability !== "IN_SERVICE")
       )
         throw new AppError("CONFLICT", "Destination room is not in service");
-      const [period] = await tx
-        .select({ roomTypeId: roomUnitTypePeriods.roomTypeId })
-        .from(roomUnitTypePeriods)
-        .where(
-          and(
-            eq(roomUnitTypePeriods.roomUnitId, params.toRoomUnitId),
-            lte(
-              roomUnitTypePeriods.effectiveFrom,
-              jakartaBusinessTimestamp(params.effectiveOn, "12:00"),
-            ),
-            or(
-              isNull(roomUnitTypePeriods.effectiveTo),
-              gte(
-                roomUnitTypePeriods.effectiveTo,
-                jakartaBusinessTimestamp(current.checkoutDate, "12:00"),
+      const inHouse = current.status !== "DUE_IN";
+      const moveDates =
+        inHouse && params.effectiveOn >= current.checkoutDate
+          ? []
+          : enumerateStayDates(params.effectiveOn, current.checkoutDate);
+      const [period] = moveDates.length
+        ? await tx
+            .select({ roomTypeId: roomUnitTypePeriods.roomTypeId })
+            .from(roomUnitTypePeriods)
+            .where(
+              and(
+                eq(roomUnitTypePeriods.roomUnitId, params.toRoomUnitId),
+                lte(
+                  roomUnitTypePeriods.effectiveFrom,
+                  jakartaBusinessTimestamp(params.effectiveOn, "12:00"),
+                ),
+                or(
+                  isNull(roomUnitTypePeriods.effectiveTo),
+                  gte(
+                    roomUnitTypePeriods.effectiveTo,
+                    jakartaBusinessTimestamp(current.checkoutDate, "00:00"),
+                  ),
+                ),
               ),
-            ),
-          ),
-        )
-        .limit(1);
-      if (!period || period.roomTypeId !== current.roomTypeId)
+            )
+            .limit(1)
+        : [];
+      if (moveDates.length && !period)
         throw new AppError(
           "CONFLICT",
-          "Destination room type is incompatible; change fulfilled type explicitly for an upgrade",
+          "Kamar tujuan belum memiliki tipe aktif untuk sisa masa inap.",
         );
-      const moveDates = enumerateStayDates(
-        params.effectiveOn,
-        current.checkoutDate,
-      );
-      if (moveDates.length === 0)
+      const occupied =
+        inHouse &&
+        (await tx.execute<{ occupied: boolean }>(sql`
+        select exists(
+          select 1 from room_unit_states s
+          where s.room_unit_id = ${params.toRoomUnitId} and s.occupancy_status = 'OCCUPIED'
+          union all
+          select 1 from room_assignments a
+          join room_stays s on s.id = a.room_stay_id
+          where a.room_unit_id = ${params.toRoomUnitId} and a.status = 'ACTIVE'
+            and s.status in ('IN_HOUSE', 'DUE_OUT')
+        ) as occupied
+      `));
+      if (occupied && occupied.rows[0]?.occupied)
         throw new AppError(
           "CONFLICT",
-          "Room cannot be moved because there are no remaining stay nights",
+          "Kamar tujuan sedang ditempati. Pilih kamar yang kosong.",
         );
-      const [conflictingClaim] = await tx
-        .select({ id: roomUnitNightClaims.id })
-        .from(roomUnitNightClaims)
-        .where(
-          and(
-            eq(roomUnitNightClaims.roomUnitId, params.toRoomUnitId),
-            inArray(roomUnitNightClaims.stayDate, moveDates),
-            eq(roomUnitNightClaims.claimStatus, "ACTIVE"),
-          ),
-        )
-        .limit(1);
+      const [conflictingClaim] = moveDates.length
+        ? await tx
+            .select({ id: roomUnitNightClaims.id })
+            .from(roomUnitNightClaims)
+            .where(
+              and(
+                eq(roomUnitNightClaims.roomUnitId, params.toRoomUnitId),
+                inArray(roomUnitNightClaims.stayDate, moveDates),
+                eq(roomUnitNightClaims.claimStatus, "ACTIVE"),
+              ),
+            )
+            .limit(1)
+        : [];
       if (conflictingClaim)
         throw new AppError(
           "CONFLICT",
@@ -744,14 +776,94 @@ export async function moveRoom(params: {
         requestedMoveAt <= assignmentEffectiveFrom
           ? new Date(assignmentEffectiveFrom.getTime() + 1)
           : requestedMoveAt;
+      const plannedDeparture = jakartaBusinessTimestamp(
+        current.checkoutDate,
+        "12:00",
+      );
+      const destinationType = period?.roomTypeId;
+      if (destinationType && destinationType !== current.roomTypeId) {
+        await ensureInventoryDays(
+          tx,
+          params.propertyId,
+          [destinationType],
+          moveDates,
+        );
+        const inventory = await readInventoryAvailability(
+          tx,
+          params.propertyId,
+          [destinationType],
+          moveDates,
+          { lock: true },
+        );
+        if (
+          inventory.length !== moveDates.length ||
+          inventory.some((day) => day.available < 1)
+        )
+          throw new AppError(
+            "CONFLICT",
+            "Sisa stok tipe kamar tujuan sudah terpesan pada salah satu malam.",
+          );
+
+        for (const day of inventory) {
+          const [claim] = await tx
+            .update(inventoryClaims)
+            .set({
+              inventoryDayId: day.inventoryDayId,
+              updatedAt: moveNow,
+              updatedByUserId: params.session.user.id,
+            })
+            .where(
+              and(
+                eq(
+                  inventoryClaims.reservationRoomId,
+                  current.reservationRoomId,
+                ),
+                eq(inventoryClaims.sourceType, "RESERVATION"),
+                eq(inventoryClaims.claimStatus, "ACTIVE"),
+                inArray(
+                  inventoryClaims.inventoryDayId,
+                  tx
+                    .select({ id: inventoryDays.id })
+                    .from(inventoryDays)
+                    .where(
+                      and(
+                        eq(inventoryDays.propertyId, params.propertyId),
+                        eq(inventoryDays.stayDate, day.stayDate),
+                      ),
+                    ),
+                ),
+              ),
+            )
+            .returning({ id: inventoryClaims.id });
+          if (!claim) {
+            const onHold = current.reservationStatus === "ON_HOLD";
+            await tx.insert(inventoryClaims).values({
+              inventoryDayId: day.inventoryDayId,
+              reservationRoomId: current.reservationRoomId,
+              sourceType: "RESERVATION",
+              sourceId: current.reservationId,
+              claimType: onHold ? "PAYMENT_HOLD" : "COMMITTED",
+              expiresAt: onHold ? current.paymentDeadlineAt : null,
+              idempotencyKey: `room-move-inventory:${current.assignmentId}:${day.stayDate}`,
+            });
+          }
+        }
+        await tx
+          .update(reservationRooms)
+          .set({
+            fulfilledRoomTypeId: destinationType,
+            updatedByUserId: params.session.user.id,
+          })
+          .where(eq(reservationRooms.id, current.reservationRoomId));
+      }
       const [toAssignment] = await tx
         .insert(roomAssignments)
         .values({
           roomStayId: params.roomStayId,
           roomUnitId: params.toRoomUnitId,
           effectiveFrom: effectiveAt,
-          effectiveTo: jakartaBusinessTimestamp(current.checkoutDate, "12:00"),
-          status: current.status === "IN_HOUSE" ? "ACTIVE" : "PLANNED",
+          effectiveTo: plannedDeparture > effectiveAt ? plannedDeparture : null,
+          status: inHouse ? "ACTIVE" : "PLANNED",
           assignedByUserId: params.session.user.id,
           reason: params.reason,
           createdByUserId: params.session.user.id,
@@ -878,8 +990,7 @@ export async function moveRoom(params: {
         .insert(roomUnitStates)
         .values({
           roomUnitId: params.toRoomUnitId,
-          occupancyStatus:
-            current.status === "IN_HOUSE" ? "OCCUPIED" : "VACANT",
+          occupancyStatus: inHouse ? "OCCUPIED" : "VACANT",
           housekeepingStatus: "INSPECTED",
           serviceabilityStatus: "IN_SERVICE",
           createdByUserId: params.session.user.id,
@@ -888,8 +999,7 @@ export async function moveRoom(params: {
         .onConflictDoUpdate({
           target: roomUnitStates.roomUnitId,
           set: {
-            occupancyStatus:
-              current.status === "IN_HOUSE" ? "OCCUPIED" : "VACANT",
+            ...(inHouse ? { occupancyStatus: "OCCUPIED" } : {}),
             changedAt: now,
             updatedByUserId: params.session.user.id,
           },
@@ -938,9 +1048,13 @@ export async function moveRoom(params: {
           action: "ROOM_MOVED",
           targetType: "room_move",
           targetId: move.id,
-          before: { roomUnitId: current.fromUnitId },
+          before: {
+            roomUnitId: current.fromUnitId,
+            roomTypeId: current.roomTypeId,
+          },
           after: {
             roomUnitId: params.toRoomUnitId,
+            roomTypeId: destinationType,
             priceTreatment: params.priceTreatment,
             priceAdjustmentIdr: params.priceAdjustmentIdr,
             incidentalNoCharge: params.incidentalNoCharge,

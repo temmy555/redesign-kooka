@@ -45,6 +45,7 @@ import { requireOnlineBooking } from "./online-booking";
 import { requireOpenOnlineStay } from "./online-booking-dates";
 import { buildBookingCreatedEmail } from "./customer-email";
 import { queueBookingEmail } from "./queue-booking-email";
+import { normalizeManualDeal, postManualDealAdjustment } from "./manual-booking-deal";
 import {
   assertInventoryAvailable,
   ensureInventoryDays,
@@ -176,6 +177,10 @@ export async function createReservation(params: {
   session?: StaffSessionLike;
 }) {
   const { input } = params;
+  const manualDealTotalIdr =
+    input.source === "ADMIN_MANUAL"
+      ? normalizeManualDeal(input.manualDealTotalIdr)
+      : null;
   if (input.source === "ADMIN_MANUAL") {
     if (!params.session) throw new AppError("UNAUTHORIZED", "Unauthenticated");
     await requirePermission(
@@ -434,7 +439,8 @@ export async function createReservation(params: {
         );
       }
 
-      const totalIdr = Number(quote.totalIdr);
+      const systemTotalIdr = Number(quote.totalIdr);
+      const totalIdr = manualDealTotalIdr ?? systemTotalIdr;
       const paymentMode =
         input.source === "ONLINE" ? "FULL" : (input.paymentMode ?? "FULL");
       if (
@@ -510,6 +516,10 @@ export async function createReservation(params: {
           paymentDeadlineAt: deadline,
           paymentMode,
           requiredPaymentIdr: String(requiredPaymentIdr),
+          ...(input.source === "ADMIN_MANUAL" ? {
+            manualDealTotalIdr: manualDealTotalIdr === null ? null : String(manualDealTotalIdr),
+            manualDepositValue: paymentMode.endsWith("_DEPOSIT") ? String(input.depositValue ?? 0) : null,
+          } : {}),
           guaranteed: false,
           internalNotes:
             input.source === "ADMIN_MANUAL"
@@ -818,6 +828,18 @@ export async function createReservation(params: {
         }
       }
 
+      if (manualDealTotalIdr !== null && params.session) {
+        await postManualDealAdjustment(tx, {
+          reservationId: reservation.id,
+          folioId: folio.id,
+          billingBucketId: bucket.id,
+          serviceDate: quoteRooms[0]!.checkInDate,
+          actorId: params.session.user.id,
+          systemTotalIdr,
+          previousTotalIdr: systemTotalIdr,
+          totalIdr,
+        });
+      }
       if (deadline) {
         await enqueueOutboxEvent(
           {
@@ -865,6 +887,7 @@ export async function createReservation(params: {
             status: reservationStatus,
             roomCount: quoteRooms.length,
             totalIdr,
+            ...(manualDealTotalIdr === null ? {} : { manualDealTotalIdr, systemTotalIdr }),
             requiredPaymentIdr,
             paymentInstructionCount: paymentInstructions.length,
           },

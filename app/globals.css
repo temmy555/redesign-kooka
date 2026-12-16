@@ -2529,7 +2529,8 @@ footer > div strong {
   font-size: 9px;
 }
 
-.mobile-booking {
+.mobile-booking,
+.booking-inline-contact {
   display: none;
 }
 
@@ -2840,7 +2841,7 @@ footer > div strong {
   }
 
   .hero-visual {
-    min-height: clamp(228px, 37svh, 330px);
+    min-height: clamp(185px, 28svh, 265px);
   }
 
   .hero-media-footer {
@@ -2854,7 +2855,7 @@ footer > div strong {
   }
 
   .hero-copy {
-    padding: 28px 22px 22px;
+    padding: 22px 22px 16px;
   }
 
   .hero h1 {
@@ -2871,13 +2872,31 @@ footer > div strong {
   .availability {
     position: relative;
     inset: auto;
-    margin: 0 18px 24px;
+    margin: 0 18px;
     grid-template-columns: 1fr 1fr;
     transform: none;
   }
 
   .availability label {
     padding: 16px;
+  }
+
+  .booking-inline-contact {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    min-height: 44px;
+    margin: 0 18px 15px;
+    padding: 8px 4px;
+    color: var(--warm-white);
+    font-size: 12px;
+  }
+
+  .booking-inline-contact strong {
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 
   .trust-strip {
@@ -3046,7 +3065,7 @@ footer > div strong {
   }
 
   .mobile-booking[hidden] + .whatsapp-dock {
-    bottom: calc(12px + env(safe-area-inset-bottom));
+    display: none;
   }
 }
 
@@ -3575,7 +3594,7 @@ footer > div strong {
 .booking-summary {
   position: relative;
   overflow: hidden;
-  padding: 42px 7vw 36px;
+  padding: 25px 7vw 24px;
   background:
     radial-gradient(
       circle at 82% 18%,
@@ -3590,32 +3609,15 @@ footer > div strong {
 }
 
 .booking-summary-heading {
-  display: grid;
   max-width: 1240px;
-  grid-template-columns: minmax(0, 0.95fr) minmax(360px, 0.75fr);
-  align-items: end;
-  gap: clamp(38px, 6vw, 90px);
   margin: 0 auto;
-}
-
-.booking-summary-title .eyebrow {
-  margin-bottom: 14px;
 }
 
 .booking-summary h1 {
   max-width: 650px;
   margin-bottom: 0;
-  font-size: clamp(48px, 5.5vw, 74px);
+  font-size: clamp(38px, 4.5vw, 57px);
   line-height: 0.94;
-}
-
-.booking-summary-lead {
-  max-width: 560px;
-  margin-bottom: 2px;
-  color: rgba(24, 55, 47, 0.72);
-  font-family: var(--serif);
-  font-size: clamp(16px, 1.5vw, 19px);
-  line-height: 1.6;
 }
 
 .booking-pause-notice {
@@ -3645,7 +3647,7 @@ footer > div strong {
   max-width: 1240px;
   overflow: hidden;
   grid-template-columns: 1.15fr 1.15fr 0.72fr 0.72fr auto;
-  margin: 30px auto 0;
+  margin: 18px auto 0;
   border: 1px solid rgba(24, 55, 47, 0.14);
   background: rgba(255, 253, 248, 0.72);
 }
@@ -3704,31 +3706,20 @@ footer > div strong {
 
 .booking-results {
   max-width: 1240px;
-  gap: 22px;
-  padding-top: 42px;
+  gap: 14px;
+  padding-top: 22px;
 }
 
 .booking-results-intro {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(260px, 420px);
-  align-items: end;
-  gap: 48px;
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 
 .booking-results-intro h2 {
   max-width: 650px;
   margin-bottom: 0;
-  font-size: clamp(34px, 4vw, 50px);
+  font-size: clamp(24px, 3vw, 34px);
   letter-spacing: -0.035em;
   line-height: 1;
-}
-
-.booking-results-intro > p {
-  margin-bottom: 4px;
-  color: rgba(24, 55, 47, 0.64);
-  font-size: 13px;
-  line-height: 1.7;
 }
 
 .booking-selection-tray {
@@ -3784,7 +3775,7 @@ footer > div strong {
 .availability-card {
   display: grid;
   overflow: hidden;
-  min-height: 320px;
+  min-height: 225px;
   grid-template-columns: minmax(300px, 0.9fr) minmax(420px, 1.1fr);
   gap: 0;
   padding: 0;
@@ -3801,7 +3792,7 @@ footer > div strong {
 
 .availability-card-image {
   position: relative;
-  min-height: 320px;
+  min-height: 225px;
   overflow: hidden;
   padding: 0;
   border: 0;
@@ -3862,12 +3853,12 @@ footer > div strong {
   min-width: 0;
   flex-direction: column;
   justify-content: space-between;
-  padding: clamp(30px, 4vw, 48px);
+  padding: clamp(18px, 3vw, 30px);
 }
 
 .availability-card h3 {
-  margin: 12px 0 14px;
-  font-size: clamp(36px, 4vw, 52px);
+  margin: 6px 0 9px;
+  font-size: clamp(26px, 3.1vw, 41px);
   letter-spacing: -0.04em;
   line-height: 0.98;
 }
@@ -3876,24 +3867,25 @@ footer > div strong {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin: 18px 0 0;
+  margin: 8px 0 0;
   padding: 0;
   list-style: none;
 }
 
 .availability-features li {
-  padding: 8px 11px;
-  border: 1px solid rgba(24, 55, 47, 0.13);
-  background: rgba(183, 197, 167, 0.15);
   color: rgba(24, 55, 47, 0.72);
-  font-size: 9px;
-  letter-spacing: 0.03em;
+  font-size: 13px;
+}
+
+.availability-features li + li {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 8px;
 }
 
 .availability-card-action {
   justify-content: space-between;
-  margin-top: 28px;
-  padding-top: 20px;
+  margin-top: 14px;
+  padding-top: 12px;
   border-top: 1px solid var(--line);
 }
 
@@ -3976,7 +3968,6 @@ footer > div strong {
 }
 
 .room-price small,
-.room-price span,
 .room-rate-missing {
   color: rgba(24, 55, 47, 0.55);
   font-size: 9px;
@@ -3990,17 +3981,6 @@ footer > div strong {
   font-family: var(--serif);
   font-size: 25px;
   font-weight: 400;
-}
-
-.room-tax-note {
-  max-width: 290px;
-  margin-top: 10px;
-  color: rgba(24, 55, 47, 0.58);
-  font-size: 9px;
-  font-style: normal;
-  letter-spacing: 0.025em;
-  line-height: 1.5;
-  text-transform: none;
 }
 
 .availability-card.is-unavailable {
@@ -4038,7 +4018,7 @@ footer > div strong {
   max-width: 1192px;
   overflow: hidden;
   grid-template-columns: minmax(300px, 0.82fr) minmax(480px, 1.18fr);
-  margin: 78px auto 30px;
+  margin: clamp(24px, 4vw, 50px) auto 30px;
   border: 1px solid rgba(24, 55, 47, 0.14);
   box-shadow: 0 28px 90px rgba(19, 44, 37, 0.08);
 }
@@ -4303,6 +4283,19 @@ footer > div strong {
 .booking-submit {
   width: 100%;
   min-height: 60px;
+}
+
+.booking-submit-total {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px 14px;
+  margin: 0 0 10px;
+}
+
+.booking-submit-total strong {
+  font: 400 25px var(--serif);
 }
 
 .booking-privacy {
@@ -5064,49 +5057,32 @@ footer > div strong {
   }
 
   .booking-summary {
-    padding: 26px 20px 22px;
-  }
-
-  .booking-summary-heading {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
-
-  .booking-summary-title .eyebrow {
-    margin-bottom: 9px;
-    font-size: 8px;
+    padding: 20px 16px 17px;
   }
 
   .booking-summary h1 {
     max-width: 320px;
-    font-size: 39px;
+    font-size: 34px;
     line-height: 0.94;
   }
 
-  .booking-summary-lead {
-    max-width: 340px;
-    margin: 0;
-    font-size: 14px;
-    line-height: 1.48;
-  }
-
   .booking-search-panel {
-    grid-template-columns: 1fr;
-    margin-top: 18px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-top: 14px;
   }
 
   .booking-search-field {
-    min-height: 74px;
-    padding: 13px 15px;
-    border-top: 1px solid rgba(24, 55, 47, 0.14);
+    min-height: 61px;
+    padding: 9px 10px;
+    border-bottom: 1px solid rgba(24, 55, 47, 0.14);
+  }
+
+  .booking-search-field:nth-of-type(even) {
     border-right: 0;
   }
 
-  .booking-search-field:first-of-type {
-    border-top: 0;
-  }
-
   .booking-change-search {
+    grid-column: 1 / -1;
     min-height: 44px;
   }
 
@@ -5122,32 +5098,21 @@ footer > div strong {
   }
 
   .booking-results {
-    gap: 14px;
-    padding: 26px 16px 16px;
-  }
-
-  .booking-results-intro {
-    grid-template-columns: 1fr;
-    gap: 8px;
-    margin-bottom: 8px;
+    gap: 12px;
+    padding: 17px 16px 16px;
   }
 
   .booking-results-intro h2 {
-    font-size: 34px;
-  }
-
-  .booking-results-intro > p {
-    display: none;
+    font-size: 25px;
   }
 
   .booking-selection-tray {
-    top: auto;
-    bottom: 10px;
+    top: 8px;
     min-height: 0;
     align-items: stretch;
     flex-direction: column;
-    gap: 12px;
-    padding: 16px;
+    gap: 6px;
+    padding: 10px;
   }
 
   .booking-selection-tray > div:first-child > span {
@@ -5160,15 +5125,15 @@ footer > div strong {
   }
 
   .availability-card-image {
-    min-height: 220px;
+    min-height: 164px;
   }
 
   .availability-card-copy {
-    padding: 24px 20px;
+    padding: 15px;
   }
 
   .availability-card h3 {
-    font-size: 36px;
+    font-size: 27px;
   }
 
   .availability-card-action {
@@ -5185,7 +5150,7 @@ footer > div strong {
   }
 
   .guest-checkout {
-    margin: 50px 16px 20px;
+    margin: 20px 16px;
   }
 
   .guest-checkout-summary,
