@@ -22,12 +22,15 @@ export async function GET(
         "content-type": file.mimeType,
         "content-length": String(bytes.byteLength),
         "content-disposition": `inline; filename="KOOKA-QRIS${file.mimeType === "image/png" ? ".png" : ".jpg"}"`,
-        "cache-control": "public, max-age=3600, stale-while-revalidate=86400",
+        "cache-control": "no-store",
         "x-content-type-options": "nosniff",
       },
     });
   } catch (error) {
     const response = toErrorResponse(error);
-    return NextResponse.json(response.body, { status: response.status });
+    return NextResponse.json(response.body, {
+      status: response.status,
+      headers: { "cache-control": "no-store" },
+    });
   }
 }

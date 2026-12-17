@@ -700,4 +700,37 @@ describe("booking availability, pricing, and customer lookup", () => {
     });
     expect(result.whatsappUrl).toContain("wa.me/6281200000000");
   });
+
+  it("replaces a pending booking's old QRIS with the current merchant", async () => {
+    const bank = {
+      id: U1, method: "BANK_TRANSFER", bankName: "PANIN",
+      accountHolder: "KOOKA", accountNumberCiphertext: "cipher",
+      accountNumberLast4: "7890", instructionId: "Transfer", instructionEn: "Transfer",
+    };
+    const oldQris = {
+      ...bank, id: U2, method: "QRIS", accountHolder: "Old merchant", qrisNmid: "OLD1",
+    };
+    const newQris = {
+      ...oldQris, id: U3, instructionSetId: U3, accountHolder: "Kooka Cafe", qrisNmid: "NEW1",
+    };
+    mocks.select
+      .mockReturnValueOnce(chain([{ reservationId: U1 }]))
+      .mockReturnValueOnce(chain([{
+        id: U1, status: "ON_HOLD", language: "id", requiredPaymentIdr: "595000",
+      }]))
+      .mockReturnValueOnce(chain([]))
+      .mockReturnValueOnce(chain([{ id: U1 }]))
+      .mockReturnValueOnce(chain([bank, oldQris]))
+      .mockReturnValueOnce(chain([]))
+      .mockReturnValueOnce(chain([]))
+      .mockReturnValueOnce(chain([newQris]));
+
+    const booking = await getCustomerBooking({ propertyId: U1, token: "lookup-token" });
+    expect(booking.paymentInstructions.map((item) => item.paymentInstructionVersionId))
+      .toEqual([U1, U3]);
+    expect(booking.paymentInstructions[1]).toMatchObject({
+      accountHolder: "Kooka Cafe",
+      qrisImageUrl: `/api/booking/payment-qris/${U3}`,
+    });
+  });
 });

@@ -76,6 +76,7 @@ export async function GET(request: Request) {
         propertyId: await getActivePropertyId(),
         token,
       }),
+      { headers: { "cache-control": "no-store" } },
     );
   } catch (error) {
     const response = toErrorResponse(error);

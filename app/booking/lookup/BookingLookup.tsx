@@ -494,7 +494,7 @@ export default function BookingLookup({
                   </a>
                 ) : null}
               </article>
-            ) : paymentWindowOpen && paymentInstructions.length ? (
+            ) : paymentWindowOpen ? (
               <article className="lookup-bank">
                 <p className="eyebrow">
                   {paymentInstructions.some(isQrisInstruction)

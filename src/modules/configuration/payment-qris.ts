@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lte, or } from "drizzle-orm";
 
 import { getDatabase } from "../../db";
 import { paymentInstructionVersions } from "../../db/schema";
@@ -63,11 +63,10 @@ export async function uploadPaymentQrisImage(params: {
 }
 
 /**
- * Public delivery of a QRIS image by payment instruction version. Old
- * bookings keep the version they were offered, so a retired version still
- * serves its image; drafts that were never approved do not.
+ * Only currently effective QRIS versions may be used to collect payment.
  */
 export async function readPaymentQrisImage(versionId: string) {
+  const now = new Date();
   const [version] = await getDatabase()
     .select({
       qrisFileId: paymentInstructionVersions.qrisFileId,
@@ -77,6 +76,12 @@ export async function readPaymentQrisImage(versionId: string) {
       and(
         eq(paymentInstructionVersions.id, versionId),
         eq(paymentInstructionVersions.method, "QRIS"),
+        inArray(paymentInstructionVersions.lifecycleStatus, ["ACTIVE", "SCHEDULED"]),
+        lte(paymentInstructionVersions.effectiveFrom, now),
+        or(
+          isNull(paymentInstructionVersions.effectiveTo),
+          gt(paymentInstructionVersions.effectiveTo, now),
+        ),
         inArray(paymentInstructionVersions.approvalStatus, [
           "APPROVED",
           "NOT_REQUIRED",

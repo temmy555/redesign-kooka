@@ -20,7 +20,7 @@ import { recordAuditEvent } from "../../platform/audit";
 import { decryptSensitiveValue } from "../../platform/encryption";
 import { AppError } from "../../platform/errors";
 import { generateLookupToken, hashOpaque, normalizeEmail } from "./domain";
-import { toPublicPaymentInstruction } from "./payment-instructions";
+import { resolveActivePaymentInstructions, toPublicPaymentInstruction } from "./payment-instructions";
 
 const LOOKUP_SESSION_MS = 15 * 60 * 1000;
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
@@ -272,7 +272,14 @@ export async function getCustomerBooking(params: {
       (entry.entryType === "DEBIT" ? 1 : -1) * Number(entry.totalAmountIdr),
     0,
   );
-  const publicInstructions = instructions.map((instruction) =>
+  const activeQris = reservation.status === "ON_HOLD"
+    ? (await resolveActivePaymentInstructions(db, params.propertyId, now))
+        .filter((instruction) => instruction.method === "QRIS")
+    : [];
+  const paymentInstructions = reservation.status === "ON_HOLD"
+    ? [...instructions.filter((instruction) => instruction.method !== "QRIS"), ...activeQris]
+    : instructions.filter((instruction) => instruction.method !== "QRIS");
+  const publicInstructions = paymentInstructions.map((instruction) =>
     toPublicPaymentInstruction(
       instruction,
       reservation.language === "en" ? "en" : "id",

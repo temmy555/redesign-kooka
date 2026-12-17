@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 
 export type GuestPaymentInstruction = {
   paymentInstructionVersionId?: string;
@@ -38,14 +38,59 @@ export default function PaymentMethodTabs({
   renderBankList: (banks: GuestPaymentInstruction[]) => ReactNode;
 }) {
   const tabsId = useId();
-  const banks = instructions.filter((item) => !isQrisInstruction(item));
-  const qris = instructions.filter(isQrisInstruction);
+  const banks = instructions.filter((item) => item.method !== "QRIS");
+  const [qris, setQris] = useState<GuestPaymentInstruction[] | null>(null);
   const [method, setMethod] = useState<Method>(
     banks.length ? "BANK_TRANSFER" : "QRIS",
   );
   const id = locale === "id";
 
-  if (!qris.length) return <>{renderBankList(banks)}</>;
+  useEffect(() => {
+    let request: AbortController | undefined;
+    async function refresh() {
+      request?.abort();
+      const controller = new AbortController();
+      request = controller;
+      try {
+        const response = await fetch(`/api/booking/payment-qris?locale=${locale}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error("QRIS unavailable");
+        const result: { instructions: GuestPaymentInstruction[] } = await response.json();
+        if (!controller.signal.aborted) setQris(result.instructions.filter(isQrisInstruction));
+      } catch {
+        if (!controller.signal.aborted) setQris([]);
+      }
+    }
+    function refreshVisible() {
+      if (document.visibilityState === "visible") {
+        setQris(null);
+        void refresh();
+      }
+    }
+    void refresh();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refresh();
+    }, 15_000);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => {
+      request?.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisible);
+    };
+  }, [locale]);
+
+  if (!qris?.length) {
+    if (banks.length) return <>{renderBankList(banks)}</>;
+    return (
+      <p role="status">
+        {qris === null
+          ? id ? "Memeriksa QRIS aktif…" : "Checking available QRIS…"
+          : id ? "Metode pembayaran belum tersedia. Hubungi KOOKA melalui WhatsApp." : "Payment methods are unavailable. Contact KOOKA on WhatsApp."}
+      </p>
+    );
+  }
 
   const tabs: Array<[Method, string, string]> = [];
   if (banks.length)
@@ -134,13 +179,13 @@ function QrisPanel({
 }) {
   const id = locale === "id";
   const [saveError, setSaveError] = useState(false);
-  const imageUrl = String(item.qrisImageUrl);
+  const imageUrl = `${item.qrisImageUrl}?current=1`;
   const fileName = `KOOKA-QRIS-${bookingCode}.png`;
 
   async function save() {
     setSaveError(false);
     try {
-      const response = await fetch(imageUrl);
+      const response = await fetch(imageUrl, { cache: "no-store" });
       if (!response.ok) throw new Error("QR image unavailable");
       const blob = await response.blob();
       const file = new File([blob], fileName, { type: blob.type });
@@ -215,8 +260,8 @@ function QrisPanel({
         {saveError ? (
           <small className="qris-error" role="alert">
             {id
-              ? "Gambar belum dapat disimpan. Tekan lama gambar QR untuk menyimpannya."
-              : "The image could not be saved. Long-press the QR image to save it."}
+              ? "Gambar belum dapat disimpan. Coba lagi setelah QRIS diperbarui."
+              : "The image could not be saved. Try again once the QRIS has refreshed."}
           </small>
         ) : null}
       </div>
