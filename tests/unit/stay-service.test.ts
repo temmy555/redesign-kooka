@@ -30,6 +30,9 @@ const mocks = vi.hoisted(() => ({
   withIdempotency: vi.fn(),
 }));
 
+vi.mock("../../src/modules/operations/stay-extension", () => ({
+  releaseStayMoveHold: vi.fn().mockResolvedValue(false),
+}));
 vi.mock("../../src/platform/authorization", () => ({
   requirePermission: mocks.requirePermission,
 }));
@@ -55,6 +58,7 @@ import {
   inventoryClaimEvents,
   inventoryClaims,
   reservations,
+  roomStays,
   roomUnitStates,
 } from "../../src/db/schema";
 
@@ -304,6 +308,33 @@ describe("stay service", () => {
     ).rejects.toThrow("120.000");
     expect(mocks.update).not.toHaveBeenCalled();
     expect(mocks.insert).not.toHaveBeenCalled();
+  });
+
+  it("lets an earlier room check out while the open balance is an extension still to be stayed", async () => {
+    mocks.update.mockImplementation((table) =>
+      table === inventoryClaims ? chain([]) : chain(),
+    );
+    mocks.select
+      .mockReturnValueOnce(chain([current("IN_HOUSE")]))
+      .mockReturnValueOnce(chain([assignment]))
+      .mockReturnValueOnce(chain([]));
+    mocks.execute
+      .mockResolvedValueOnce({
+        rows: [{ folioId: U1, folioStatus: "OPEN", balanceIdr: "900000.00" }],
+      })
+      .mockResolvedValueOnce({ rows: [{ futureIdr: "900000.00" }] })
+      .mockResolvedValue({ rows: [{ count: "1" }] });
+
+    await transitionStay({
+      propertyId: U1,
+      roomStayId: U2,
+      action: "CHECK_OUT",
+      reason: "Leaves before the extended rooms",
+      departureOutcome: "CLEARED",
+      idempotencyKey: "checkout-before-extension",
+      session,
+    });
+    expect(mocks.update).toHaveBeenCalledWith(roomStays);
   });
 
   it("retains a guaranteed no-show room until explicit release", async () => {

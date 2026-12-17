@@ -230,7 +230,16 @@ export async function createPlatformBooking(params: {
         .flat()
         .reduce((sum, night) => sum + night.totalIdr, 0);
 
-      const bookingCode = generateBookingCode(now);
+      let bookingCode = generateBookingCode(now);
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const [collision] = await tx
+          .select({ id: reservations.id })
+          .from(reservations)
+          .where(eq(reservations.bookingCode, bookingCode))
+          .limit(1);
+        if (!collision) break;
+        bookingCode = generateBookingCode(now);
+      }
       const [booking] = await tx
         .insert(reservations)
         .values({

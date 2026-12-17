@@ -206,4 +206,9 @@ export const migrations = Object.freeze([
     path: "database/migrations/after-drizzle/0035_manual_booking_deal.sql",
     description: "Optional agreed total and original deposit settings for direct bookings",
   }),
+  Object.freeze({
+    id: "0036_room_block_stay_move",
+    path: "database/migrations/after-drizzle/0036_room_block_stay_move.sql",
+    description: "Allow stay extensions to hold a replacement room as a STAY_MOVE block",
+  }),
 ]);

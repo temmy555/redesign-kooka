@@ -66,6 +66,17 @@ export default function RoomDetailModal({
           : `Max. ${room.maximumAdults} adults`,
     },
     {
+      label: locale === "id" ? "Anak" : "Children",
+      value:
+        room.maximumChildren > 0
+          ? locale === "id"
+            ? `Maks. ${room.maximumChildren} anak`
+            : `Max. ${room.maximumChildren} ${room.maximumChildren === 1 ? "child" : "children"}`
+          : locale === "id"
+            ? "Tidak tersedia untuk anak"
+            : "Not suitable for children",
+    },
+    {
       label: locale === "id" ? "Tempat tidur" : "Bed",
       value:
         room.bedConfiguration ||

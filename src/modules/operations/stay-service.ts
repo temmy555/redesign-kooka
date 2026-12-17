@@ -35,6 +35,7 @@ import type { IdempotencyTransaction } from "../../platform/idempotency";
 import { stableRequestHash } from "../booking/domain";
 import type { StaffSessionLike, StayStatus } from "./contracts";
 import { assertStayTransition, jakartaBusinessTimestamp } from "./contracts";
+import { releaseStayMoveHold } from "./stay-extension";
 
 type StayAction =
   | "MARK_DUE_IN"
@@ -283,7 +284,26 @@ export async function transitionStay(params: {
             "CONFLICT",
             "Checkout tidak dapat diproses karena sisa tagihan tidak valid",
           );
-        if (Math.abs(balanceIdr) >= 0.5) {
+        // A room leaving before the others may go while the open balance is no
+        // more than what the remaining rooms will still be charged from today
+        // (for example an unpaid stay extension); the last room settles it.
+        let coveredByStayingRooms = false;
+        if (balanceIdr >= 0.5) {
+          const staying = await tx.execute<{ futureIdr: string }>(sql`
+            select coalesce(sum(fe.total_amount_idr), 0)::text as "futureIdr"
+            from folio_entries fe
+            join reservation_rooms rr on rr.id = fe.reservation_room_id
+            where fe.folio_id = ${folio.folioId}
+              and fe.entry_type = 'DEBIT'
+              and fe.category = 'ROOM'
+              and rr.line_status = 'ACTIVE'
+              and rr.id <> ${current.reservationRoomId}
+              and fe.service_date >= ${toJakartaDateString(new Date())}
+          `);
+          coveredByStayingRooms =
+            balanceIdr <= Number(staying.rows[0]?.futureIdr ?? 0) + 0.5;
+        }
+        if (Math.abs(balanceIdr) >= 0.5 && !coveredByStayingRooms) {
           const amount = new Intl.NumberFormat("id-ID", {
             style: "currency",
             currency: "IDR",
@@ -403,6 +423,11 @@ export async function transitionStay(params: {
             .where(eq(roomUnitStates.roomUnitId, assignment.roomUnitId));
           await releaseAssignmentInventory(tx, assignment.id, now);
         }
+        // A room held for a planned move is no longer needed once the guest leaves.
+        await releaseStayMoveHold(tx, {
+          roomStayId: params.roomStayId,
+          actorUserId: params.session.user.id,
+        });
         // Release sellable nights on an early departure without touching past nights
         // or other rooms on the same reservation.
         const releasedClaims = await tx

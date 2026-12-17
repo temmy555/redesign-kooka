@@ -10,6 +10,7 @@ import {
   ReasonDialog,
   nextDate,
 } from "./FormControls";
+import StayExtensionDialog from "./StayExtensionDialog";
 import CheckInWizard, {
   type WizardReuseSource,
   type WizardRoom,
@@ -48,6 +49,7 @@ type RoomLine = {
   }>;
   identityType: string | null;
   identityNumberLast4: string | null;
+  plannedMove?: { roomUnitId: string; roomNumber: string; fromDate: string } | null;
 };
 
 type Booking = {
@@ -2019,6 +2021,36 @@ function BookingTable({
   const [cancellingId, setCancellingId] = useState("");
   const [cancelReason, setCancelReason] = useState("");
   const [checkoutBooking, setCheckoutBooking] = useState<Booking | null>(null);
+  const [extendBooking, setExtendBooking] = useState<Booking | null>(null);
+  const [movingRoomId, setMovingRoomId] = useState("");
+  async function moveNow(room: RoomLine) {
+    if (!room.plannedMove || !room.roomStayId || movingRoomId) return;
+    setMovingRoomId(room.reservationRoomId);
+    try {
+      await mutate("/api/staff/room-board", {
+        action: "MOVE",
+        roomStayId: room.roomStayId,
+        toRoomUnitId: room.plannedMove.roomUnitId,
+        effectiveOn: toJakartaDateString(),
+        reason: `Pindah ke Kamar ${room.plannedMove.roomNumber} sesuai perpanjangan masa inap`,
+        priceTreatment: "NO_CHANGE",
+        priceAdjustmentIdr: 0,
+        incidentalNoCharge: true,
+      });
+      setNotice({
+        tone: "success",
+        message: `Tamu Kamar ${room.roomNumber ?? ""} sudah pindah ke Kamar ${room.plannedMove.roomNumber}.`,
+      });
+      await onChanged();
+    } catch (error) {
+      setNotice({
+        tone: "error",
+        message: error instanceof Error ? error.message : "Pindah kamar gagal.",
+      });
+    } finally {
+      setMovingRoomId("");
+    }
+  }
   const cancelling = useRef(false);
   const detail = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLElement>(null);
@@ -2349,6 +2381,20 @@ function BookingTable({
                         {next.label}
                       </button>
                     ) : null}
+                    {booking.rooms.some(roomHasActiveStay) &&
+                    booking.status === "CONFIRMED" ? (
+                      <button
+                        aria-label={`Perpanjang masa inap ${booking.bookingCode}`}
+                        className={settings.secondary}
+                        onClick={() => {
+                          setSelectedId(booking.id);
+                          setExtendBooking(booking);
+                        }}
+                        type="button"
+                      >
+                        Perpanjang
+                      </button>
+                    ) : null}
                     <button
                       aria-expanded={selected?.id === booking.id}
                       aria-label={`Lihat detail ${booking.bookingCode} · ${booking.bookerName}`}
@@ -2461,6 +2507,8 @@ function BookingTable({
               {section === "stay" ? (
                 <BookingRooms
                   booking={selected}
+                  movingRoomId={movingRoomId}
+                  onMoveNow={(room) => void moveNow(room)}
                   roomMaster={roomMaster}
                   onOpen={onOpenOperation}
                 />
@@ -2490,13 +2538,22 @@ function BookingTable({
             {selectedHasActiveStay ? (
               <div className={frontOffice.detailFooter}>
                 <p>Tamu sedang menginap. Tinjau tagihan sebelum checkout.</p>
-                <button
-                  className={settings.primary}
-                  onClick={() => setCheckoutBooking(selected)}
-                  type="button"
-                >
-                  Checkout kamar
-                </button>
+                <div className={frontOffice.detailFooterActions}>
+                  <button
+                    className={settings.secondary}
+                    onClick={() => setExtendBooking(selected)}
+                    type="button"
+                  >
+                    Perpanjang
+                  </button>
+                  <button
+                    className={settings.primary}
+                    onClick={() => setCheckoutBooking(selected)}
+                    type="button"
+                  >
+                    Checkout kamar
+                  </button>
+                </div>
               </div>
             ) : ["DRAFT", "ON_HOLD", "CONFIRMED"].includes(selected.status) ? (
               <div className={frontOffice.detailFooter}>
@@ -2533,6 +2590,23 @@ function BookingTable({
         title="Batalkan booking?"
         value={cancelReason}
       />
+      {extendBooking ? (
+        <StayExtensionDialog
+          booking={extendBooking}
+          key={extendBooking.id}
+          mutate={mutate}
+          onClose={() => setExtendBooking(null)}
+          onDone={async (message) => {
+            setNotice({ tone: "success", message });
+            await onChanged();
+          }}
+          paymentInstructions={paymentInstructions}
+          roomTypeName={(roomTypeId) => {
+            const type = roomMaster.roomTypes.find((entry) => entry.roomTypeId === roomTypeId);
+            return type?.nameId ?? type?.code ?? "Kamar";
+          }}
+        />
+      ) : null}
       <CheckoutDialog
         booking={checkoutBooking}
         onClose={() => setCheckoutBooking(null)}
@@ -2553,10 +2627,14 @@ function BookingTable({
 
 function BookingRooms({
   booking,
+  movingRoomId,
+  onMoveNow,
   roomMaster,
   onOpen,
 }: {
   booking: Booking;
+  movingRoomId: string;
+  onMoveNow: (room: RoomLine) => void;
   roomMaster: RoomMaster;
   onOpen: (section: BookingSection, booking: Booking, room?: RoomLine) => void;
 }) {
@@ -2582,6 +2660,22 @@ function BookingRooms({
               </span>
               {room.stayStatus ? (
                 <span>Status inap · {human(room.stayStatus)}</span>
+              ) : null}
+              {room.plannedMove && roomHasActiveStay(room) ? (
+                <div className={frontOffice.plannedMove}>
+                  <span>
+                    Pindah ke Kamar {room.plannedMove.roomNumber} mulai{" "}
+                    {bookingDate.format(new Date(`${room.plannedMove.fromDate}T00:00:00Z`))}
+                  </span>
+                  <button
+                    className={settings.secondary}
+                    disabled={movingRoomId === room.reservationRoomId}
+                    onClick={() => onMoveNow(room)}
+                    type="button"
+                  >
+                    {movingRoomId === room.reservationRoomId ? "Memindahkan…" : "Pindah sekarang"}
+                  </button>
+                </div>
               ) : null}
               {canManage ? (
                 <button
@@ -3534,7 +3628,15 @@ function CheckoutDialog({
     (room) => picks[room.reservationRoomId] !== false,
   );
   const balance = Number(booking?.folioBalanceIdr ?? 0);
-  const outstanding = Math.abs(balance) >= 0.5;
+  // Rooms that stay on (for example after an extension) settle the balance;
+  // the server checks the open amount is theirs to pay.
+  const othersStay = (booking?.rooms ?? []).some(
+    (room) =>
+      isActiveReservationRoom(room) &&
+      !chosen.some((pick) => pick.reservationRoomId === room.reservationRoomId),
+  );
+  const deferred = balance >= 0.5 && othersStay;
+  const outstanding = Math.abs(balance) >= 0.5 && !deferred;
   const typeName = (room: RoomLine) =>
     roomMaster.roomTypes.find((type) => type.roomTypeId === room.roomTypeId)
       ?.nameId ?? "Kamar";
@@ -3628,6 +3730,12 @@ function CheckoutDialog({
             </button>
           ) : null}
         </div>
+      ) : deferred ? (
+        <p className={styles.checkoutClear}>
+          Sisa tagihan {formatIdr(balance)} dilunasi sebelum kamar terakhir di
+          booking ini checkout. Kamar yang checkout langsung siap untuk tamu
+          berikutnya.
+        </p>
       ) : (
         <p className={styles.checkoutClear}>
           Tagihan booking lunas. Kamar yang checkout langsung siap untuk tamu

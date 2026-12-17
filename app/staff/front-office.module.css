@@ -547,3 +547,22 @@
   gap: 4px;
   margin-bottom: 12px;
 }
+
+.detailFooterActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.plannedMove {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fbeadf;
+  color: #7a2f1f;
+  font-weight: 650;
+}

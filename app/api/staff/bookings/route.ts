@@ -270,7 +270,8 @@ export async function GET(request?: Request) {
           'registrationStatus', registration.status,
           'registrationItems', coalesce(registration_items.items, '[]'::jsonb),
           'identityType', registration_identity.identity_type,
-          'identityNumberLast4', registration_identity.identity_number_last4
+          'identityNumberLast4', registration_identity.identity_number_last4,
+          'plannedMove', planned_move.move
         ) order by rr.line_number) filter (where rr.id is not null), '[]'::jsonb) as rooms
       from paged_reservations page
       join reservations r on r.id = page.id
@@ -288,6 +289,19 @@ export async function GET(request?: Request) {
         limit 1
       ) display_assignment on true
       left join room_units assigned_room on assigned_room.id = display_assignment.room_unit_id
+      left join lateral (
+        select jsonb_build_object(
+          'roomUnitId', blk.room_unit_id,
+          'roomNumber', unit.room_number,
+          'fromDate', (blk.starts_at at time zone 'Asia/Jakarta')::date::text
+        ) as move
+        from room_blocks blk
+        join room_units unit on unit.id = blk.room_unit_id
+        where blk.source_type = 'room_stay' and blk.source_id = st.id
+          and blk.block_type = 'STAY_MOVE' and blk.status = 'ACTIVE'
+        order by blk.starts_at
+        limit 1
+      ) planned_move on true
       left join checkin_registrations registration on registration.room_stay_id = st.id
       left join lateral (
         select jsonb_agg(jsonb_build_object(

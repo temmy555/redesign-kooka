@@ -734,3 +734,13 @@ describe("booking availability, pricing, and customer lookup", () => {
     });
   });
 });
+
+describe("short booking codes", () => {
+  it("uses KR-, the Jakarta booking date and three unambiguous letters", async () => {
+    const { generateBookingCode } = await import("../../src/modules/booking/domain");
+    // 17 Dec 2026 23:30 in Jakarta is still 17 Dec 16:30 UTC.
+    const code = generateBookingCode(new Date("2026-12-17T16:30:00Z"));
+    expect(code).toMatch(/^KR-261217[A-HJKMNP-Z]{3}$/);
+    expect(code).toHaveLength(12);
+  });
+});

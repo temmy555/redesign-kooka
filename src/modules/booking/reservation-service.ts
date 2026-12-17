@@ -474,7 +474,7 @@ export async function createReservation(params: {
           )
         : null;
       let bookingCode = generateBookingCode(now);
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      for (let attempt = 0; attempt < 20; attempt += 1) {
         const [collision] = await tx
           .select({ id: reservations.id })
           .from(reservations)

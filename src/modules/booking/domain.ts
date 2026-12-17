@@ -1,5 +1,6 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 
+import { toJakartaDateString } from "../../platform/clock";
 import { AppError } from "../../platform/errors";
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -37,9 +38,19 @@ export function constantTimeHashEquals(left: string, right: string): boolean {
   );
 }
 
+/** Letters that cannot be misread as digits or each other (no I, L, O). */
+const BOOKING_CODE_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ";
+
+/**
+ * Short booking code: KR- + the Jakarta booking date (YYMMDD) + 3 random
+ * letters, for example KR-261217CAF. Callers retry on the rare collision.
+ */
 export function generateBookingCode(now = new Date()): string {
-  const date = now.toISOString().slice(2, 10).replaceAll("-", "");
-  return `KR-${date}-${randomBytes(5).toString("hex").toUpperCase()}`;
+  const date = toJakartaDateString(now).slice(2).replaceAll("-", "");
+  let suffix = "";
+  for (let index = 0; index < 3; index += 1)
+    suffix += BOOKING_CODE_LETTERS[randomInt(BOOKING_CODE_LETTERS.length)];
+  return `KR-${date}${suffix}`;
 }
 
 export function generateLookupToken(): string {

@@ -32,6 +32,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../src/db", () => ({
   getDatabase: () => ({ execute: mocks.execute }),
 }));
+vi.mock("../../src/modules/operations/stay-extension", () => ({
+  releaseStayMoveHold: vi.fn().mockResolvedValue(false),
+}));
 vi.mock("../../src/platform/authorization", () => ({
   hasPermission: mocks.hasPermission,
   requirePermission: mocks.requirePermission,

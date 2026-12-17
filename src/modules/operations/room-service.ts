@@ -46,6 +46,7 @@ import {
   readInventoryAvailability,
 } from "../booking/availability";
 import type { StaffSessionLike } from "./contracts";
+import { releaseStayMoveHold } from "./stay-extension";
 import { jakartaBusinessTimestamp, maskGuestName } from "./contracts";
 
 export async function getRoomBoard(params: {
@@ -741,6 +742,13 @@ export async function moveRoom(params: {
           "CONFLICT",
           "Kamar tujuan sedang ditempati. Pilih kamar yang kosong.",
         );
+      // A move planned by a stay extension held this room for the stay; use it.
+      if (moveDates.length)
+        await releaseStayMoveHold(tx, {
+          roomStayId: params.roomStayId,
+          roomUnitId: params.toRoomUnitId,
+          actorUserId: params.session.user.id,
+        });
       const [conflictingClaim] = moveDates.length
         ? await tx
             .select({ id: roomUnitNightClaims.id })
@@ -795,9 +803,29 @@ export async function moveRoom(params: {
           moveDates,
           { lock: true },
         );
+        // Nights the extension already counted against the destination type.
+        const ownDays = new Set(
+          (
+            await tx
+              .select({ inventoryDayId: inventoryClaims.inventoryDayId })
+              .from(inventoryClaims)
+              .where(
+                and(
+                  eq(inventoryClaims.reservationRoomId, current.reservationRoomId),
+                  eq(inventoryClaims.claimStatus, "ACTIVE"),
+                  inArray(
+                    inventoryClaims.inventoryDayId,
+                    inventory.map((day) => day.inventoryDayId),
+                  ),
+                ),
+              )
+          ).map((row) => row.inventoryDayId),
+        );
         if (
           inventory.length !== moveDates.length ||
-          inventory.some((day) => day.available < 1)
+          inventory.some(
+            (day) => day.available < 1 && !ownDays.has(day.inventoryDayId),
+          )
         )
           throw new AppError(
             "CONFLICT",
